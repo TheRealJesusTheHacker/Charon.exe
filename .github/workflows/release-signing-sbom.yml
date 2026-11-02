@@ -1,0 +1,127 @@
+name: Release signing + SBOM
+
+# PREP — Estate Program 2026-11-02, item 17 (signed releases + SBOM).
+# Prepared locally on branch prep/signed-releases-2026-11-02. NOT live
+# until this branch is reviewed, merged, and pushed by the owner.
+#
+# What this adds (and only this):
+#   * An SPDX SBOM for the released tree (anchore/sbom-action, Syft).
+#   * A SHA256SUMS.txt over every asset attached to the release.
+#   * Sigstore keyless (cosign) signatures over SHA256SUMS.txt and the
+#     SBOM — signing the checksum file transitively covers every asset
+#     it lists, so no per-asset signing cost even for large artifacts.
+#   * Uploads ONLY new files (sbom.spdx.json, SHA256SUMS.txt, and their
+#     .sig / .cert pairs) to the existing release. Release notes and
+#     existing assets are never modified.
+#
+# Trigger posture matches the fleet standard set by the 2026-10-27
+# release-trigger census: this workflow can only run AFTER a human (or
+# the repo's own dispatch-only release workflow) has published a
+# release, or when the owner dispatches it against an existing tag.
+# A stray tag push fires nothing here.
+#
+# Dependency policy: this workflow installs no project dependencies and
+# never touches the repo's hash-locked install path (--require-hashes
+# and ecosystem equivalents stay exactly as they are). The SBOM is
+# generated from the checked-out tree and the release assets.
+#
+# Adoption notes for the owner review:
+#   * Action versions below are mainstream majors; bump/pin them to the
+#     fleet's current pins (and Dependabot's github-actions updates)
+#     when adopting.
+#   * Repos whose releases carry very large assets (multi-GB images):
+#     the download step below pulls every asset once to checksum it.
+#     For those, prefer moving the sign steps into the repo's own
+#     release workflow later; this standalone form is correct but uses
+#     runner disk/time proportional to total asset size.
+#   * Verification for users, once live:
+#       cosign verify-blob SHA256SUMS.txt --signature SHA256SUMS.txt.sig \
+#         --certificate SHA256SUMS.txt.cert \
+#         --certificate-identity-regexp "https://github.com/TheRealJesusTheHacker/.*" \
+#         --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+#       sha256sum -c SHA256SUMS.txt
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to sign (e.g. v1.2.3)"
+        required: true
+        type: string
+
+permissions:
+  contents: write # upload the signature / SBOM files to the release
+  id-token: write # Sigstore keyless signing via GitHub OIDC
+
+jobs:
+  sign-and-sbom:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            echo "value=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out the release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.value }}
+
+      - name: Generate SBOM (SPDX JSON, Syft via anchore/sbom-action)
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Download the release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p assets
+          gh release download "${{ steps.tag.outputs.value }}" \
+            --dir assets --pattern '*' || true
+          # Never checksum our own outputs if this workflow re-runs.
+          rm -f assets/sbom.spdx.json assets/SHA256SUMS.txt \
+                assets/SHA256SUMS.txt.sig assets/SHA256SUMS.txt.cert \
+                assets/sbom.spdx.json.sig assets/sbom.spdx.json.cert
+          ls -la assets
+
+      - name: Build SHA256SUMS.txt over the release assets
+        run: |
+          cd assets
+          if [ -z "$(ls -A .)" ]; then
+            echo "No release assets found — nothing to sign." >&2
+            exit 1
+          fi
+          sha256sum * > ../SHA256SUMS.txt
+          cd ..
+          cat SHA256SUMS.txt
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign SHA256SUMS.txt and the SBOM (keyless)
+        run: |
+          cosign sign-blob --yes SHA256SUMS.txt \
+            --output-signature SHA256SUMS.txt.sig \
+            --output-certificate SHA256SUMS.txt.cert
+          cosign sign-blob --yes sbom.spdx.json \
+            --output-signature sbom.spdx.json.sig \
+            --output-certificate sbom.spdx.json.cert
+
+      - name: Upload signatures + SBOM to the release (new files only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ steps.tag.outputs.value }}" \
+            SHA256SUMS.txt SHA256SUMS.txt.sig SHA256SUMS.txt.cert \
+            sbom.spdx.json sbom.spdx.json.sig sbom.spdx.json.cert
