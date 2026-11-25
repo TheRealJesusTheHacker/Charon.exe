@@ -1,5 +1,70 @@
 # Changelog — CHARON.EXE
 
+## v1.0.6 — 2026-11-25
+
+Bug hunt: the false clean bill of health. The owner ran Charon,
+was told every driver was fine, and another product then found
+and updated drivers. The hunt traced the overclaim to five
+defects, all in how the scan handled what it could not see.
+The crossing itself — Scan → Download → Restore point → Apply
+— the toll, and Windows Update Agent-only sourcing are
+unchanged.
+
+- **Every offered update is now accounted for.** Matching used
+  to walk the installed drivers and silently discard any
+  update Windows Update offered that matched none of them —
+  on the recorded fixture machine, one of seven offers simply
+  vanished. An offer that matches no inventoried device is
+  now carried in the report, the window, and the passenger
+  manifest as offered-but-unmatched, and a scan that has any
+  is marked not complete.
+- **The window may no longer call unchecked drivers up to
+  date.** The up-to-date panel appeared whenever zero updates
+  were matched — even when Windows Update had no word on most
+  devices, or never answered at all. It now appears only on a
+  clean bill (nothing waiting, every driver checked, every
+  offer placed), its claim is scoped to Windows Update, and a
+  could-not-verify panel names the unchecked counts
+  otherwise. Scan warnings — which the window previously
+  never rendered at all — are now shown.
+- **A Windows Update search that finishes with errors is no
+  longer trusted.** The search seam never read the result
+  code; SucceededWithErrors means the results might be
+  incomplete (Microsoft documents exactly that), and the
+  partial list was treated as the whole truth. The search is
+  now pinned online, and any result code other than full
+  success is a designed failure — rescan, never a quiet
+  half-answer.
+- **Hardware-ID matching ranks like Plug and Play.** An exact
+  string was demanded, but a device's hardware IDs run
+  most-specific first and Windows Update commonly reports the
+  less-specific form; the match now accepts the shorter form
+  at a field boundary — and still refuses mere prefixes, so
+  DEV_34F0 never matches DEV_34F00.
+- **A date tie is no longer called up to date.** When the
+  versions could not be compared and the driver dates were
+  identical, the tie was classified up to date on no evidence
+  at all. It now classifies unknown — a human look — because
+  Windows Update only offers drivers it judges not installed.
+
+Scope, stated plainly: Charon checks drivers against Windows
+Update only. Drivers that only a manufacturer catalog carries
+stay outside that scope by design; the window, the CLI, and
+the manifest now all say so instead of implying a universal
+clean bill. Also recorded honestly: the device query
+(Win32_PnPSignedDriver) lists signed drivers, so a device on
+an unsigned driver never enters the inventory — if Windows
+Update offers its driver, that offer now surfaces as
+offered-but-unmatched instead of disappearing.
+
+Suite: 230 passed, 4 skipped in the v1.0.6 run — the shipped
+v1.0.5 tree's 219 plus the hunt's 11 new engine pins, all
+green (the 3 new window pins skip on the Qt-less hunt box by
+the suite's standing rule and run wherever PySide6 loads).
+Still unproven on real hardware, exactly as before: the
+whole crossing on a real Windows PC remains the owner's
+verification list, unchanged.
+
 ## v1.0.5 — 2026-10-21
 
 Phase 6: the passenger manifest (roadmap item B-5, built on the

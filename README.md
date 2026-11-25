@@ -2,7 +2,7 @@
 
 **Sentinel Safeguard LLC — the Windows driver updater that pays the toll first.**
 
-[![Version](https://img.shields.io/badge/version-v1.0.5-2ee06f?style=flat-square)](https://github.com/TheRealJesusTheHacker/Charon.exe/releases/tag/v1.0.5)
+[![Version](https://img.shields.io/badge/version-v1.0.6-2ee06f?style=flat-square)](https://github.com/TheRealJesusTheHacker/Charon.exe/releases/tag/v1.0.6)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white)](https://github.com/TheRealJesusTheHacker/Charon.exe)
 [![Python](https://img.shields.io/badge/Python-3-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-PySide6-41cd52?style=flat-square)](https://doc.qt.io/qtforpython-6/)
@@ -192,7 +192,7 @@ The workflow is fixed in the code, not suggested by it:
 ## Installation
 
 **The portable edition has shipped — the current release is
-[v1.0.5](https://github.com/TheRealJesusTheHacker/Charon.exe/releases/tag/v1.0.5).**
+[v1.0.6](https://github.com/TheRealJesusTheHacker/Charon.exe/releases/tag/v1.0.6).**
 Download `CharonPortable.zip` from that release (its
 `SHA256SUMS.txt` is attached alongside it), unzip it anywhere —
 a folder on the PC or the Sentinel IT Toolkit USB — open the
@@ -283,7 +283,7 @@ python -m charon toll              # pay the toll: create + verify a restore poi
 python -m charon apply             # the crossing: install the staged drivers
 python -m charon manifest --out manifest.json  # the keepable record
 python -m charon gui               # the window: the whole crossing, guided
-python -m charon --version         # 1.0.5
+python -m charon --version         # 1.0.6
 ```
 
 | Command | Options | Notes |
@@ -424,8 +424,9 @@ python -m pytest            # the full suite
 python -m pytest --collect-only -q
 ```
 
-The suite stands at **253 tests, verified by collection**
-(251 passed, 2 skipped in the v1.0.5 run), and runs
+The suite stands at **230 passed, 4 skipped in the v1.0.6
+run** (the window tests among the skips on a Qt-less box;
+they collect and run where PySide6 loads), and runs
 green on Linux — because it is built to: recorded fixtures
 (`tests/fixtures/` — CIM driver JSON, `pnputil` output, Windows
 Update offers) and fake/recorded seams stand in for Windows, and the
@@ -483,6 +484,17 @@ pin them against the live API on the runner. The same hunt fixed the window clos
 (it now refuses, in plain language, until the step finishes) and
 made the ledger lock's unlocked fallbacks log a warning instead
 of proceeding in silence. See [CHANGELOG.md](CHANGELOG.md).
+
+**v1.0.6 — the false clean bill, hunted (2026-11-25).** A bug
+hunt over the scan's honesty: offered updates that matched no
+inventoried device were silently discarded, the window called
+unchecked drivers up to date, a Windows Update search that
+finished with errors was trusted whole, hardware-ID matching
+demanded an exact string where Plug and Play ranks IDs, and a
+driver-date tie was called up to date on no evidence. All five
+are fixed and pinned by tests; every offered update is now
+accounted for, and the clean bill is earned or not shown. See
+[CHANGELOG.md](CHANGELOG.md).
 
 **v1.0.5 — the passenger manifest (2026-10-21).** Phase 6
 (v1.0.5): driver backup/export is built — the keepable passenger
