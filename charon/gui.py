@@ -110,6 +110,35 @@ def _user_message(exc: Exception, fallback: str) -> str:
     return message if message else fallback
 
 
+def _unverified_text(report) -> str:
+    """The not-a-clean-bill panel: name exactly what could not be
+    checked, in numbers. This text replaces the up-to-date claim
+    whenever any driver is unchecked or any offer unplaced —
+    the 2026-11-25 bug was this state wearing the clean text."""
+    parts = [
+        "Nothing is waiting to download — but Charon could not "
+        "check everything, so this is not a clean bill of health."
+    ]
+    if report.unknown:
+        n = report.unknown
+        parts.append(
+            f"Windows Update had no word on {n} "
+            f"driver{'s' if n != 1 else ''} in the list."
+        )
+    if report.unmatched_updates:
+        n = len(report.unmatched_updates)
+        parts.append(
+            f"Windows Update offered {n} "
+            f"update{'s' if n != 1 else ''} Charon could not tie "
+            f"to a listed driver — shown in the list, not hidden."
+        )
+    parts.append(
+        "A driver Charon could not check may still be outdated; "
+        "its maker may offer a newer one directly."
+    )
+    return " ".join(parts)
+
+
 # ----------------------------------------------------------------------
 # Worker plumbing: engine on a thread, events on the UI thread
 # ----------------------------------------------------------------------
@@ -274,6 +303,16 @@ class MainWindow(QMainWindow):
         self.manifest_hint.setWordWrap(True)
         layout.addWidget(self.manifest_hint)
 
+        # Scan warnings live here (a source that didn't answer,
+        # an offer Charon could not place). Before the 2026-11-25
+        # bug hunt the window never rendered report.warnings at
+        # all — a scan could be half-blind and still look clean.
+        self.warnings_label = QLabel("")
+        self.warnings_label.setObjectName("screenHint")
+        self.warnings_label.setWordWrap(True)
+        self.warnings_label.setVisible(False)
+        layout.addWidget(self.warnings_label)
+
         self.rows_scroll = QScrollArea()
         self.rows_scroll.setWidgetResizable(True)
         self.rows_host = QWidget()
@@ -284,14 +323,32 @@ class MainWindow(QMainWindow):
         self.rows_scroll.setWidget(self.rows_host)
         layout.addWidget(self.rows_scroll, 1)
 
+        # The clean panel is shown ONLY on a clean bill (see
+        # ScanReport.clean_bill): every driver checked, every
+        # offer accounted for. Its claim is scoped to what
+        # Charon actually checks — Windows Update — and says so.
         self.empty_panel = QLabel(
-            "Every driver on this PC is up to date. There's "
-            "nothing for the ferry to carry today."
+            "Every driver Windows Update offers for this PC is "
+            "already installed, and Windows Update had a say on "
+            "every driver in the list — there's nothing for the "
+            "ferry to carry today. Charon checks against Windows "
+            "Update only; a manufacturer may offer drivers "
+            "Windows Update does not carry."
         )
         self.empty_panel.setObjectName("screenHint")
         self.empty_panel.setWordWrap(True)
         self.empty_panel.setVisible(False)
         layout.addWidget(self.empty_panel)
+
+        # The honest counterpart: nothing to download, but the
+        # scan could not check everything. Shown instead of the
+        # clean panel whenever the bill is not clean — before the
+        # bug hunt, this state wore the clean panel's text.
+        self.unverified_panel = QLabel("")
+        self.unverified_panel.setObjectName("screenHint")
+        self.unverified_panel.setWordWrap(True)
+        self.unverified_panel.setVisible(False)
+        layout.addWidget(self.unverified_panel)
 
         self.reboot_banner = QLabel("")
         self.reboot_banner.setWordWrap(True)
@@ -512,17 +569,60 @@ class MainWindow(QMainWindow):
             self._rows[key] = row
             self._row_by_name[driver.device_name] = row
 
+        # Offered-but-unmatched updates get rows of their own:
+        # visible, labeled, never selectable (Charon will not
+        # carry a driver it cannot tie to a device), and never
+        # silently dropped.
+        for index, offer in enumerate(report.unmatched_updates):
+            key = f"unmatched:{index}:{offer.title}"
+            name = offer.driver_model or offer.title or "Driver update"
+            detail = (
+                f"Offered by Windows Update: version "
+                f"{offer.version or 'unknown'} — Charon could not "
+                f"tie this update to a driver in the list above."
+            )
+            row = DriverRow(key, name, detail)
+            row.set_state("waiting", "UNMATCHED", detail)
+            row.set_selectable(False)
+            row.checkbox.setChecked(False)
+            self.rows_layout.insertWidget(self.rows_layout.count() - 1, row)
+            self._rows[key] = row
+
+        if report.warnings:
+            self.warnings_label.setText(
+                "\n".join(f"Note: {w}" for w in report.warnings)
+            )
+            self.warnings_label.setVisible(True)
+        else:
+            self.warnings_label.setText("")
+            self.warnings_label.setVisible(False)
+
         has_updates = updatable > 0
-        self.empty_panel.setVisible(not has_updates)
+        clean = report.clean_bill
+        self.empty_panel.setVisible(clean)
+        self.unverified_panel.setVisible(not has_updates and not clean)
+        if not has_updates and not clean:
+            self.unverified_panel.setText(_unverified_text(report))
         self.btn_download.setVisible(has_updates)
         self.manifest_title.setText("Your drivers")
-        self.manifest_hint.setText(
-            "Ticked drivers will be downloaded first. Nothing is "
-            "installed until the toll is paid and you begin the "
-            "crossing."
-            if has_updates
-            else "Windows Update has nothing newer for this PC right now."
-        )
+        if has_updates:
+            hint = (
+                "Ticked drivers will be downloaded first. Nothing is "
+                "installed until the toll is paid and you begin the "
+                "crossing."
+            )
+        elif clean:
+            hint = (
+                "Windows Update has nothing newer for this PC right "
+                "now — and it had a say on every driver in the list."
+            )
+        else:
+            hint = (
+                "Windows Update has nothing newer for the drivers "
+                "it could check — but it could not check everything "
+                "in the list below."
+            )
+        self.manifest_hint.setText(hint)
         self._refresh_download_button()
 
     def _refresh_download_button(self) -> None:

@@ -233,6 +233,11 @@ class PassengerManifest:
     complete: bool = True
     summary: dict = field(default_factory=dict)
     devices: list[dict] = field(default_factory=list)
+    # Updates Windows Update offered that the scan could not tie
+    # to a listed driver — carried on the manifest's face, in the
+    # scan report's own serialization, never dropped (bug hunt
+    # 2026-11-25).
+    unmatched_updates: list[dict] = field(default_factory=list)
     crossing: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
@@ -247,6 +252,7 @@ class PassengerManifest:
             "complete": self.complete,
             "summary": dict(self.summary),
             "devices": list(self.devices),
+            "unmatched_updates": list(self.unmatched_updates),
             "crossing": self.crossing,
         }
 
@@ -265,9 +271,10 @@ def build_manifest(
     The driver rows are the scan report's own serialization of
     itself — the manifest inherits the scan's accuracy instead of
     re-deriving it. The scan half is complete only when the scan
-    raised no warnings: a source that didn't answer means some
-    verdict in the manifest rests on less than the full picture,
-    and the manifest says so on its face.
+    raised no warnings AND accounted for every offered update:
+    a source that didn't answer, or an offer Charon could not
+    place, means some verdict in the manifest rests on less than
+    the full picture, and the manifest says so on its face.
     """
     report_data = report.to_dict()
     warnings = list(report.warnings) + list(ledger_warnings or [])
@@ -277,9 +284,10 @@ def build_manifest(
         computer=report.computer,
         sources=list(report.sources),
         warnings=warnings,
-        complete=not report.warnings,
+        complete=not report.warnings and not report.unmatched_updates,
         summary=report_data["summary"],
         devices=report_data["devices"],
+        unmatched_updates=report_data["unmatched_updates"],
         crossing=_crossing_from_ledger(ledger, crossing_complete),
     )
 
@@ -309,9 +317,11 @@ def render_manifest_text(manifest: PassengerManifest) -> str:
     lines.append("")
     if not data["complete"]:
         lines.append(
-            "THIS MANIFEST IS NOT COMPLETE. One or more information "
-            "sources did not answer during the scan, so some driver "
-            "verdicts below rest on less than the full picture:"
+            "THIS MANIFEST IS NOT COMPLETE. The scan could not "
+            "account for everything — a source did not answer, or "
+            "an offered update could not be placed — so some "
+            "driver verdicts below rest on less than the full "
+            "picture:"
         )
         for warning in manifest.warnings:
             lines.append(f"  - {warning}")
@@ -352,6 +362,26 @@ def render_manifest_text(manifest: PassengerManifest) -> str:
                 f"{update['version'] or 'unknown'}"
             )
         lines.append(line)
+
+    if data["unmatched_updates"]:
+        lines.append("")
+        lines.append(
+            "Also offered by Windows Update, but not tied to a "
+            "driver above:"
+        )
+        for offer in data["unmatched_updates"]:
+            label = (
+                offer.get("driver_model")
+                or offer.get("title")
+                or "Unnamed driver update"
+            )
+            lines.append(
+                f"- {label} — version "
+                f"{offer.get('version') or 'unknown'} "
+                f"(dated {format_date(_as_date(offer.get('driver_date')))}), "
+                f"from {offer.get('provider') or 'an unknown provider'}. "
+                f"Counted here, not hidden."
+            )
 
     lines.append("")
     lines.append("The crossing record:")

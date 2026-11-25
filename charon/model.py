@@ -87,6 +87,12 @@ class ScanReport:
     sources: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     devices: list[DeviceReport] = field(default_factory=list)
+    # Driver updates Windows Update offered that no inventoried
+    # device could be tied to. They are part of the report, never
+    # silently dropped: an offer Charon cannot place is a fact the
+    # owner is owed (bug hunt 2026-11-25 — the fixture machine's
+    # seventh offer used to vanish exactly here).
+    unmatched_updates: list[UpdateCandidate] = field(default_factory=list)
 
     # ------------------------------------------------------------------
     # Summary helpers
@@ -114,13 +120,39 @@ class ScanReport:
     def unsigned(self) -> int:
         return sum(1 for d in self.devices if d.driver.is_signed is False)
 
-    def summary_line(self) -> str:
+    @property
+    def unmatched_count(self) -> int:
+        return len(self.unmatched_updates)
+
+    @property
+    def clean_bill(self) -> bool:
+        """True only when the scan's verdict is complete: nothing
+        waiting, every listed driver actually checked (none left
+        at ``unknown``), and every update Windows Update offered
+        accounted for on a device. Anything less must not be
+        dressed as "all up to date" — that dressing was the
+        2026-11-25 bug."""
         return (
+            self.updates_available == 0
+            and self.unknown == 0
+            and not self.unmatched_updates
+        )
+
+    def summary_line(self) -> str:
+        line = (
             f"{self.total} drivers checked: "
             f"{self.updates_available} with updates available, "
             f"{self.up_to_date} up to date, "
             f"{self.unknown} Windows Update had no word on."
         )
+        if self.unmatched_updates:
+            n = len(self.unmatched_updates)
+            line += (
+                f" Windows Update also offered {n} "
+                f"update{'s' if n != 1 else ''} Charon could not "
+                f"tie to a listed driver."
+            )
+        return line
 
     # ------------------------------------------------------------------
     # Serialization
@@ -146,12 +178,18 @@ class ScanReport:
             if not isinstance(raw, dict):
                 continue
             devices.append(_device_from_dict(raw))
+        unmatched = [
+            _update_from_dict(raw)
+            for raw in _list_or_empty(data.get("unmatched_updates"))
+            if isinstance(raw, dict)
+        ]
         return cls(
             generated_at=generated_at,
             computer=str(data.get("computer") or ""),
             sources=[str(s) for s in _list_or_empty(data.get("sources"))],
             warnings=[str(w) for w in _list_or_empty(data.get("warnings"))],
             devices=devices,
+            unmatched_updates=unmatched,
         )
 
     def to_dict(self) -> dict:
@@ -170,6 +208,9 @@ class ScanReport:
                 "unsigned": self.unsigned,
             },
             "devices": [_device_to_dict(d) for d in self.devices],
+            "unmatched_updates": [
+                _update_to_dict(u) for u in self.unmatched_updates
+            ],
         }
 
 

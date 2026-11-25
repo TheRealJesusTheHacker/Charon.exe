@@ -141,7 +141,17 @@ def test_manifest_matches_the_real_scan_exactly(
     # may not paraphrase the cargo.
     assert data["devices"] == report.to_dict()["devices"]
     assert len(data["devices"]) == data["summary"]["total"]
-    assert data["complete"] is True
+    # Bug hunt 2026-11-25: this pin used to read ``complete is
+    # True`` — over a fixture machine whose SEVENTH offered update
+    # (the Qualcomm Atheros one) matched no inventoried device
+    # and was silently dropped by the scan. A manifest over a
+    # scan that cannot account for every offer is NOT complete;
+    # the offer is now carried on the manifest's face instead.
+    assert data["complete"] is False
+    assert data["unmatched_updates"] == report.to_dict()["unmatched_updates"]
+    assert [u["driver_model"] for u in data["unmatched_updates"]] == [
+        "Qualcomm Atheros AR938x Wireless Network Adapter"
+    ]
 
 
 def test_manifest_rows_carry_the_keepable_facts():

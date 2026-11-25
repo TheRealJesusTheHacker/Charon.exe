@@ -81,7 +81,18 @@ class ComUpdateSearcher:
 
     def search(self, criteria: str, keep_objects: bool = False) -> list[dict]:
         searcher = self._session.CreateUpdateSearcher()
+        # Pin the search online: Charon is asking "what do you
+        # offer for this PC *now*", and the answer must come from
+        # the update service, not from whatever the ambient
+        # default or a stale local cache gives. A failure to set
+        # the property is logged, not fatal — the search itself
+        # is still asked, and its result code is checked below.
+        try:
+            searcher.Online = True
+        except Exception as exc:  # a COM oddity, not a verdict
+            log.warning("could not pin the WUA search online: %s", exc)
         result = searcher.Search(criteria)
+        self._check_result(result)
         updates: list[dict] = []
         for update in result.Updates:
             hardware_id = _com_field(update, "DriverHardwareID")
@@ -104,6 +115,46 @@ class ComUpdateSearcher:
                 raw["com_update"] = update
             updates.append(raw)
         return updates
+
+    @staticmethod
+    def _check_result(result) -> None:
+        """Refuse to trust a search that did not fully succeed.
+
+        ISearchResult.ResultCode is an OperationResultCode:
+        2 = Succeeded, 3 = SucceededWithErrors — for which
+        Microsoft documents "the results might be incomplete".
+        Before the 2026-11-25 bug hunt the code never looked:
+        a partial search's collection was treated as the whole
+        truth, every unlisted device read "no word", and the
+        window could still call the PC up to date. A search
+        Charon cannot trust is a designed failure, exactly like
+        a search that cannot run at all. A result object with
+        no readable code (a test double, an odd build) is taken
+        at face value — absence of the code is not an error.
+        """
+        code = _com_field(result, "ResultCode", None)
+        if code is None:
+            return
+        try:
+            code = int(code)
+        except (TypeError, ValueError):
+            return
+        if code == 2:
+            return
+        if code == 3:
+            raise WuaUnavailable(
+                "Windows Update answered, but it reported errors "
+                "along the way, so the list it gave may be "
+                "incomplete. Charon does not trust an incomplete "
+                "list — try the scan again in a few minutes.",
+                detail="WUA search ResultCode=3 (SucceededWithErrors)",
+            )
+        raise WuaUnavailable(
+            "Windows Update's search did not finish, so Charon "
+            "cannot trust its answer. Try the scan again in a "
+            "few minutes.",
+            detail=f"WUA search ResultCode={code}",
+        )
 
 
 def search_driver_updates(
@@ -130,6 +181,10 @@ def search_driver_updates(
             ) from exc
     try:
         return searcher.search(WUA_SEARCH_CRITERIA, keep_objects=keep_objects)
+    except WuaUnavailable:
+        # A designed refusal from inside the seam (an untrusted
+        # result code) keeps its own plain-language message.
+        raise
     except Exception as exc:
         log.warning("WUA search failed: %s", exc)
         raise WuaUnavailable(

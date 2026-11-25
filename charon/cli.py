@@ -76,7 +76,7 @@ from .manifest import (
     PassengerManifest,
     export_manifest,
 )
-from .matching import match_devices
+from .matching import find_unmatched_updates, match_devices
 from .model import (
     STATUS_UNKNOWN,
     STATUS_UPDATE_AVAILABLE,
@@ -125,12 +125,29 @@ def build_report(
     drivers = merge_inventories(cim_entries, pnputil_entries)
     updates = [normalize_update(u) for u in (raw_updates or [])]
     devices = match_devices(drivers, updates)
+    # Every offered update is accounted for: named on a device by
+    # the matching above, or carried here as offered-but-unmatched
+    # (an update for a device the inventory never saw). Dropping
+    # them silently was the 2026-11-25 bug — the report lied by
+    # omission and still read "all good".
+    unmatched = find_unmatched_updates(drivers, updates)
+    all_warnings = list(warnings or [])
+    if unmatched:
+        n = len(unmatched)
+        all_warnings.append(
+            f"Windows Update offered {n} driver "
+            f"update{'s' if n != 1 else ''} Charon could not tie "
+            f"to a driver in the list — "
+            f"{'they are' if n != 1 else 'it is'} shown in this "
+            f"report, not hidden."
+        )
     return ScanReport(
         generated_at=datetime.now().astimezone(),
         computer=computer,
         sources=list(sources or []),
-        warnings=list(warnings or []),
+        warnings=all_warnings,
         devices=devices,
+        unmatched_updates=unmatched,
     )
 
 
@@ -203,10 +220,32 @@ def render_report(report: ScanReport) -> str:
         lines.append("What this means:")
         for d in attention:
             lines.append(f"- {d.explanation}")
+
+    if report.unmatched_updates:
+        lines.append("")
+        lines.append(
+            "Also offered by Windows Update, but not tied to a "
+            "driver in the list above:"
+        )
+        for u in report.unmatched_updates:
+            label = u.driver_model or u.title or "Unnamed driver update"
+            offered = u.version or f"dated {format_date(u.driver_date)}"
+            lines.append(
+                f"- {label}: version {offered}, offered by "
+                f"{u.provider or 'Windows Update'}. Windows Update "
+                f"offers this driver, but Charon could not match "
+                f"it to a device in the list — it is counted here, "
+                f"not hidden."
+            )
     lines.append("")
     lines.append(
         "Charon only looked. Nothing was downloaded, installed, or "
         "changed — the crossing comes later, and the toll is paid first."
+    )
+    lines.append(
+        "Charon checks drivers against Windows Update only. A "
+        "manufacturer may offer drivers Windows Update does not "
+        "carry — no word here is not proof none exists."
     )
     return "\n".join(lines)
 
