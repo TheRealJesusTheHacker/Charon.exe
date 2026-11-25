@@ -57,13 +57,12 @@ an unsigned driver never enters the inventory — if Windows
 Update offers its driver, that offer now surfaces as
 offered-but-unmatched instead of disappearing.
 
-Suite: 230 passed, 4 skipped in the v1.0.6 run — the shipped
-v1.0.5 tree's 219 plus the hunt's 11 new engine pins, all
-green (the 3 new window pins skip on the Qt-less hunt box by
-the suite's standing rule and run wherever PySide6 loads).
-Still unproven on real hardware, exactly as before: the
-whole crossing on a real Windows PC remains the owner's
-verification list, unchanged.
+Suite: 265 passed, 2 skipped (offscreen, Qt present) in the
+v1.0.6 run — the shipped v1.0.5 tree's suite plus the hunt's
+14 new pins, all green; the 2 skips are the Windows-only API
+probes, as before. Still unproven on real hardware, exactly
+as before: the whole crossing on a real Windows PC remains
+the owner's verification list, unchanged.
 
 ## v1.0.5 — 2026-10-21
 

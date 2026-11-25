@@ -424,9 +424,8 @@ python -m pytest            # the full suite
 python -m pytest --collect-only -q
 ```
 
-The suite stands at **230 passed, 4 skipped in the v1.0.6
-run** (the window tests among the skips on a Qt-less box;
-they collect and run where PySide6 loads), and runs
+The suite stands at **267 tests, verified by collection**
+(265 passed, 2 skipped in the v1.0.6 run), and runs
 green on Linux — because it is built to: recorded fixtures
 (`tests/fixtures/` — CIM driver JSON, `pnputil` output, Windows
 Update offers) and fake/recorded seams stand in for Windows, and the
