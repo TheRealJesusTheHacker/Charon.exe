@@ -37,6 +37,23 @@ def no_internet(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_windows_update(monkeypatch):
+    """A scan starts its search on a thread of its own. Without this a
+    test that forgot its searcher leaves a real one running, and that
+    one's objects show up in the tests after it."""
+    from charon import wua
+
+    real = wua.ComUpdateSearcher.__init__
+
+    def refuse(self, session=None):
+        if session is None:
+            raise wua.WuaUnavailable("offline", detail="tests ask no real one")
+        real(self, session)
+
+    monkeypatch.setattr(wua.ComUpdateSearcher, "__init__", refuse)
+
+
+@pytest.fixture(autouse=True)
 def no_remembered_answers(monkeypatch, tmp_path_factory):
     from charon import cli
 
