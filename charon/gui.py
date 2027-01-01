@@ -303,8 +303,8 @@ def _asked(device, labels: dict) -> str:
     checked = getattr(device, "checked_by", None)
     if checked:
         return ", ".join(labels.get(s, s) for s in checked)
-    if checked is None and device.status == STATUS_UP_TO_DATE:
-        return "Windows Update"
+    if device.status == STATUS_UP_TO_DATE:
+        return "Windows Update"  # the only source there was before 1.1.0
     return "No answer"
 
 
