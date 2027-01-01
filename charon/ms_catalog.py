@@ -248,6 +248,9 @@ class Catalog:
     and questions start with a short pause between them."""
 
     _PAUSE = 0.15
+    # Under load the catalog sends an error page with status 200. A
+    # moment later the same question is answered.
+    _TRY_AGAIN_AFTER = (1.0, 3.0)
 
     def __init__(self, fetcher, sleep: Callable[[float], None] = time.sleep):
         self._fetcher = fetcher
@@ -263,10 +266,21 @@ class Catalog:
             lock = self._locks.setdefault(slot, threading.Lock())
         with lock:  # the same question twice waits for one answer
             if slot not in self._answers:
-                with self._pace:
-                    self._sleep(self._PAUSE)
-                self._answers[slot] = ask()
+                self._answers[slot] = self._ask_patiently(ask)
             return self._answers[slot]
+
+    def _ask_patiently(self, ask: Callable[[], object]):
+        for wait in (*self._TRY_AGAIN_AFTER, None):
+            with self._pace:
+                self._sleep(self._PAUSE)
+            try:
+                return ask()
+            except ValueError as exc:
+                if wait is None:
+                    raise
+                log.info("asking the catalog again: %s", exc)
+                self._sleep(wait)
+        raise AssertionError("unreachable")
 
     def search(self, words: str) -> CatalogPage:
         address = f"{CATALOG_SITE}Search.aspx?q={quote(words, safe='')}"

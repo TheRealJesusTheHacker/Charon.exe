@@ -36,6 +36,17 @@ def no_internet(monkeypatch):
     monkeypatch.setattr(fetch, "_default_transport", refuse)
 
 
+@pytest.fixture(autouse=True)
+def no_real_log(monkeypatch, tmp_path_factory):
+    """The program's own log on this PC is not the tests' notebook."""
+    from charon import applog
+
+    folder = tmp_path_factory.mktemp("log")
+    monkeypatch.setattr(applog, "log_folders", lambda: [folder])
+    yield
+    applog.stop_log_file()
+
+
 def load_fixture(name: str) -> str:
     return (FIXTURES / name).read_text(encoding="utf-8")
 
