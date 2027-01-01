@@ -48,6 +48,7 @@ class Update(UpdateCandidate):
     size_bytes: int | None = None
     release_notes_url: str = ""
     is_security: bool = False
+    installed_as: str = ""
 
 
 @dataclass(frozen=True)
@@ -86,7 +87,7 @@ def sources(silent=()):
         )
         for key, label in (
             ("windows_update", "Windows Update"),
-            ("ms_catalog", "Microsoft catalog"),
+            ("ms_catalog", "Microsoft Update Catalog"),
             ("nvidia", "NVIDIA"),
         )
     ]
@@ -127,7 +128,7 @@ def three_updates():
             date(2026, 3, 12), checked=ALL_SOURCES, kind="Display",
             update=Update(
                 "GeForce Game Ready Driver 582.78", provider="NVIDIA",
-                version="32.0.15.8278", driver_date=date(2026, 9, 30),
+                version="582.78", installed_as="582.66", driver_date=date(2026, 9, 30),
                 source="nvidia", size_bytes=882 * MB, is_security=True,
                 release_notes_url="https://example.com/notes/582.78",
             ),

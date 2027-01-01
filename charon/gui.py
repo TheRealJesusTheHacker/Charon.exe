@@ -51,7 +51,7 @@ from .download import (
     EVENT_UPDATE_STARTED,
 )
 from .hud import ActionButton, label
-from .model import STATUS_UPDATE_AVAILABLE, STATUS_UP_TO_DATE
+from .model import STATUS_UNKNOWN, STATUS_UP_TO_DATE, STATUS_UPDATE_AVAILABLE
 from .theme import SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6
 from .toll import EVENT_TOLL_PAID, TollAdminRequired, TollUnpaid
 
@@ -136,9 +136,11 @@ def open_link(url: QUrl) -> bool:
 
 SOURCE_LABELS = {
     "windows_update": "Windows Update",
-    "ms_catalog": "Microsoft catalog",
+    "ms_catalog": "Microsoft Update Catalog",
     "nvidia": "NVIDIA",
 }
+
+_NO_DRIVER_INSTALLED = 28  # Device Manager's problem code
 
 
 def _plural(count: int, word: str) -> str:
@@ -209,6 +211,25 @@ def scan_sources(report) -> list[tuple[str, str, bool, str]]:
     return [("windows_update", "Windows Update", answered, "")]
 
 
+def open_offers(report) -> list:
+    """Devices with an offer that could not be compared. Charon does
+    not pick these; the owner is told about them."""
+    return [
+        d for d in report.devices if d.status == STATUS_UNKNOWN and d.update
+    ]
+
+
+def not_checked(report) -> int:
+    """Devices no source answered for."""
+    return sum(
+        1
+        for d in report.devices
+        if d.status == STATUS_UNKNOWN
+        and not d.update
+        and not getattr(d, "checked_by", ())
+    )
+
+
 def scan_headline(report) -> str:
     """One true sentence about the scan. It never says that a driver
     is the newest there is, only what the sources said."""
@@ -225,11 +246,16 @@ def scan_headline(report) -> str:
         )
         said = "answered" if who == "No source" else "did not answer"
         return f"{who} {said}, so this check is not complete"
-    if report.unmatched_updates:
-        offers = len(report.unmatched_updates)
+    strays, unsure = len(report.unmatched_updates), len(open_offers(report))
+    if strays or unsure:
+        problem = (
+            "match or compare" if strays and unsure
+            else "compare" if unsure
+            else "match to a device"
+        )
         return (
-            f"{_plural(offers, 'update')} offered that Charon could not "
-            f"match to a device"
+            f"{_plural(strays + unsure, 'update')} offered that Charon "
+            f"could not {problem}"
         )
     return "Nothing newer is offered by the sources that answered"
 
@@ -240,17 +266,19 @@ def _unverified_text(report) -> str:
     silent = [name for _, name, answered, _ in scan_sources(report) if not answered]
     if silent:
         parts.append(f"Scan again later to ask {_join(silent)}.")
-    if report.unknown:
+    unheard = not_checked(report)
+    if unheard:
         parts.append(
-            f"The sources had nothing to say about "
-            f"{_plural(report.unknown, 'driver')}. That does not mean "
-            f"these drivers are old. Their maker may offer a newer one on "
+            f"No source answered for {_plural(unheard, 'driver')}. That does "
+            f"not mean a driver is old. Its maker may offer a newer one on "
             f"its own site."
         )
-    if report.unmatched_updates:
+    offers = len(report.unmatched_updates) + len(open_offers(report))
+    if offers:
         parts.append(
-            f"{_plural(len(report.unmatched_updates), 'offered update')} "
-            f"could not be matched to a device. The list shows it."
+            f"Charon could not place {_plural(offers, 'offered update')}, so "
+            f"it will not install {'it' if offers == 1 else 'them'}. The list "
+            f"shows {'it' if offers == 1 else 'them'}."
         )
     return " ".join(parts) or "Charon could not check everything."
 
@@ -271,18 +299,20 @@ def is_maker_driver(device) -> bool:
     return not device.driver.provider.strip().lower().startswith("microsoft")
 
 
-def _asked(device) -> str:
+def _asked(device, labels: dict) -> str:
     checked = getattr(device, "checked_by", None)
     if checked:
-        return ", ".join(SOURCE_LABELS.get(s, s) for s in checked)
+        return ", ".join(labels.get(s, s) for s in checked)
     if checked is None and device.status == STATUS_UP_TO_DATE:
         return "Windows Update"
     return "No answer"
 
 
-def driver_view(device, key: str) -> dict:
+def driver_view(device, key: str, labels: dict = SOURCE_LABELS) -> dict:
     """Everything one driver shows, as plain text."""
     driver, update = device.driver, device.update
+    missing = getattr(driver, "problem_code", None) == _NO_DRIVER_INSTALLED
+    version = driver.version.strip() or ("None yet" if missing else "Unknown")
     name = driver.device_name.strip()
     if not name:
         kind = driver.device_class.strip()
@@ -291,13 +321,16 @@ def driver_view(device, key: str) -> dict:
         "key": key,
         "name": name,
         "maker": driver.provider.strip() or "Maker not given",
-        "version": driver.version.strip() or "Unknown",
+        "version": version,
         "date": _day(driver.driver_date),
-        "asked": _asked(device),
+        "asked": _asked(device, labels),
     }
     if update is not None:
         link = safe_link(getattr(update, "release_notes_url", ""))
         view |= {
+            # Some makers count differently from Windows. Both numbers on
+            # a card must be of one kind, or nobody can compare them.
+            "version": getattr(update, "installed_as", "") or version,
             "new_version": update.version or "Not given",
             "new_date": _day(update.driver_date),
             "source": source_label(update),
@@ -454,6 +487,7 @@ class MainWindow(QMainWindow):
         self._devices: dict[str, object] = {}
         self._windows_drivers: list = []
         self._makers_count = 0
+        self._labels = dict(SOURCE_LABELS)
         self._choice: list = []
         self._download_results: list = []
         self._toll_record = None
@@ -558,12 +592,13 @@ class MainWindow(QMainWindow):
         box.addStretch(2)
         box.addWidget(hud.FerryScene(), 5)
         box.addSpacing(SPACE_2)
-        wordmark = label("CHARON", "wordmark")
-        wordmark.setAccessibleName("Charon")
-        wordmark.setAlignment(Qt.AlignCenter)
-        # The last letter's spacing would push the word off center.
-        wordmark.setContentsMargins(9, 0, 0, 0)
-        box.addWidget(wordmark)
+        wordmark = QHBoxLayout()
+        wordmark.setSpacing(0)
+        wordmark.addStretch(1)
+        wordmark.addWidget(label("CHARON", "wordmark"))
+        wordmark.addWidget(label(".EXE", "wordmarkEnd"))
+        wordmark.addStretch(1)
+        box.addLayout(wordmark)
         box.addSpacing(SPACE_2)
         for text, role in (
             (
@@ -660,7 +695,7 @@ class MainWindow(QMainWindow):
         rows.addLayout(self._updates_box)
 
         self._unmatched_head = hud.ElidedLabel(
-            "Offered, but not matched to a device", "sectionTitle"
+            "Offered, but Charon could not place it", "sectionTitle"
         )
         rows.addWidget(self._unmatched_head)
         self._unmatched_box = QVBoxLayout()
@@ -1119,15 +1154,25 @@ class MainWindow(QMainWindow):
         self.search.blockSignals(False)
         self.btn_windows.blockSignals(False)
 
+        sources = scan_sources(report)
+        self._labels = SOURCE_LABELS | {key: name for key, name, _, _ in sources}
         makers, self._windows_drivers = [], []
         for device in report.devices:
             key = self._new_key(device.driver)
             self._devices[key] = device
             if device.status == STATUS_UPDATE_AVAILABLE and device.update:
-                card = hud.DriverCard(driver_view(device, key))
+                card = hud.DriverCard(driver_view(device, key, self._labels))
                 card.toggled.connect(self._refresh_choice)
                 card.notes_wanted.connect(self.open_notes)
                 self._updates_box.addWidget(card)
+                self._rows[key] = card
+            elif device.status == STATUS_UNKNOWN and device.update:
+                card = hud.DriverCard(
+                    driver_view(device, key, self._labels), selectable=False
+                )
+                card.set_chip("waiting", "NOT COMPARABLE")
+                card.notes_wanted.connect(self.open_notes)
+                self._unmatched_box.addWidget(card)
                 self._rows[key] = card
             elif is_maker_driver(device):
                 makers.append((key, device))
@@ -1165,7 +1210,10 @@ class MainWindow(QMainWindow):
         for key, device in makers:
             self._add_line(self._makers_box, key, device)
         self._windows_drivers.sort(
-            key=lambda item: item[1].driver.device_name.casefold()
+            key=lambda item: (
+                not item[1].driver.device_name.strip(),
+                item[1].driver.device_name.casefold(),
+            )
         )
 
         self._makers_count = len(makers)
@@ -1185,11 +1233,12 @@ class MainWindow(QMainWindow):
             if updates
             else checked
         )
-        self.source_strip.show_sources(
-            [source[1:] for source in scan_sources(report)]
-        )
-        complete = report.clean_bill and all(
-            answered for _, _, answered, _ in scan_sources(report)
+        self.source_strip.show_sources([source[1:] for source in sources])
+        complete = (
+            all(answered for _, _, answered, _ in sources)
+            and not not_checked(report)
+            and not open_offers(report)
+            and not report.unmatched_updates
         )
         self.empty_panel.set_text(_clean_text(report))
         self.empty_panel.setVisible(not updates and complete)
@@ -1212,7 +1261,7 @@ class MainWindow(QMainWindow):
         self.rows_scroll.setUpdatesEnabled(True)
 
     def _add_line(self, box, key, device) -> None:
-        line = hud.DriverLine(driver_view(device, key))
+        line = hud.DriverLine(driver_view(device, key, self._labels))
         box.addWidget(line)
         self._rows[key] = line
 
@@ -1707,7 +1756,8 @@ class MainWindow(QMainWindow):
         good = {APPLY_STATES["succeeded"][1], APPLY_STATES["succeeded_with_errors"][1]}
         applied = sum(row.chip.text() in good for row in self.summary_rows.rows)
         if applied == 0:
-            title, body = "No driver was installed", "The list shows why."
+            title = "No driver was installed successfully"
+            body = "The list shows why."
             if not results and not stopped:
                 title = "Nothing was installed"
                 body = (
@@ -1722,7 +1772,7 @@ class MainWindow(QMainWindow):
                 else f"All {total} new drivers are installed."
             )
         else:
-            title = f"{applied} of {total} drivers were installed"
+            title = f"{applied} of {total} drivers were installed successfully"
             body = "The list shows what happened to each one."
         self.summary_title.setText(title)
         self.summary_body.setText(f"{stopped} {body}".strip())

@@ -22,6 +22,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
+    QConicalGradient,
     QFont,
     QIcon,
     QLinearGradient,
@@ -42,6 +43,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 from . import theme
 
@@ -184,17 +186,57 @@ def app_icon() -> QIcon:
 # ----------------------------------------------------------------------
 
 
-class Moving(QWidget):
-    """A widget whose timer runs only while it moves and is seen."""
+class _Clock(QTimer):
+    """One timer for everything that moves at the same pace, so a list
+    of busy bars is painted once per beat and not once per bar. It
+    stops when nobody listens."""
 
-    INTERVAL = 33
+    _by_pace: dict[int, "_Clock"] = {}
+
+    def __init__(self, pace: int):
+        super().__init__()
+        self.setInterval(pace)
+        self.listeners: list[Moving] = []
+        self.timeout.connect(self._beat)
+
+    @classmethod
+    def at(cls, pace: int) -> "_Clock":
+        if pace not in cls._by_pace:
+            cls._by_pace[pace] = cls(pace)
+        return cls._by_pace[pace]
+
+    def join(self, widget) -> None:
+        if widget not in self.listeners:
+            self.listeners.append(widget)
+        if not self.isActive():
+            self.start()
+
+    def leave(self, widget) -> None:
+        if widget in self.listeners:
+            self.listeners.remove(widget)
+        if not self.listeners:
+            self.stop()
+
+    def _beat(self) -> None:
+        for widget in list(self.listeners):
+            if isValid(widget):
+                widget._tick()
+            else:
+                self.leave(widget)
+
+
+class Moving(QWidget):
+    """A widget that gets beats only while it moves and is seen."""
+
+    INTERVAL = 40
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._moving = False
-        self._timer = QTimer(self)
-        self._timer.setInterval(self.INTERVAL)
-        self._timer.timeout.connect(self._tick)
+
+    @property
+    def ticking(self) -> bool:
+        return self in _Clock.at(self.INTERVAL).listeners
 
     def set_moving(self, moving: bool) -> None:
         self._moving = moving
@@ -202,11 +244,11 @@ class Moving(QWidget):
 
     def sync_timer(self) -> None:
         seen = self.isVisible() and not self.window().isMinimized()
+        clock = _Clock.at(self.INTERVAL)
         if self._moving and seen:
-            if not self._timer.isActive():
-                self._timer.start()
+            clock.join(self)
         else:
-            self._timer.stop()
+            clock.leave(self)
 
     def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().showEvent(event)
@@ -214,7 +256,7 @@ class Moving(QWidget):
 
     def hideEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().hideEvent(event)
-        self._timer.stop()
+        _Clock.at(self.INTERVAL).leave(self)
 
     def _tick(self) -> None:
         raise NotImplementedError
@@ -249,7 +291,7 @@ class ThinBar(Moving):
         self.update()
 
     def _tick(self) -> None:
-        self._phase = (self._phase + 0.014) % 1.0
+        self._phase = (self._phase + 0.02) % 1.0
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt naming)
@@ -854,11 +896,14 @@ class SweepWidget(Moving):
     """A lantern beam over dark water, with the real share in the
     middle when the engine gives one."""
 
+    INTERVAL = 60  # a slow beam needs no more, and a scan is long
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedSize(216, 216)
         self._angle = 0.0
         self._percent: int | None = None
+        self._water: QPixmap | None = None
         self.setAccessibleName("Scan in progress")
 
     def start(self) -> None:
@@ -876,15 +921,19 @@ class SweepWidget(Moving):
         self.update()
 
     def _tick(self) -> None:
-        self._angle = (self._angle + 2.2) % 360.0
+        self._angle = (self._angle + 4.0) % 360.0
         self.update()
 
-    def paintEvent(self, event) -> None:  # noqa: N802 (Qt naming)
-        painter = QPainter(self)
+    def _still_water(self, center: QPointF, radius: float) -> QPixmap:
+        """The part that never changes, drawn once per scaling."""
+        scale = self.devicePixelRatioF()
+        if self._water is not None and self._water.devicePixelRatio() == scale:
+            return self._water
+        self._water = QPixmap(self.size() * scale)
+        self._water.setDevicePixelRatio(scale)
+        self._water.fill(Qt.transparent)
+        painter = QPainter(self._water)
         painter.setRenderHint(QPainter.Antialiasing)
-        center = QPointF(self.width() / 2, self.height() / 2)
-        radius = min(self.width(), self.height()) / 2 - 6
-
         ground = QRadialGradient(center, radius)
         ground.setColorAt(0, ink(theme.PANEL_TOP))
         ground.setColorAt(1, ink(theme.PANEL))
@@ -895,18 +944,31 @@ class SweepWidget(Moving):
         painter.setPen(QPen(ink(theme.PANEL_BORDER, 170), 1))
         for share in (0.8, 0.6):
             painter.drawEllipse(center, radius * share, radius * share)
+        painter.end()
+        return self._water
+
+    def paintEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        center = QPointF(self.width() / 2, self.height() / 2)
+        radius = min(self.width(), self.height()) / 2 - 6
+        painter.drawPixmap(0, 0, self._still_water(center, radius))
 
         if self._moving:
-            # Twelve slices that fade out behind the beam.
+            # The light fades out behind the beam.
+            trail = QConicalGradient(center, -self._angle)
+            trail.setColorAt(0, ink(theme.PRIMARY, 80))
+            trail.setColorAt(0.2, ink(theme.PRIMARY, 0))
+            trail.setColorAt(1, ink(theme.PRIMARY, 0))
             painter.setPen(Qt.NoPen)
-            field = QRectF(
-                center.x() - radius, center.y() - radius, radius * 2, radius * 2
+            painter.setBrush(QBrush(trail))
+            painter.drawPie(
+                QRectF(
+                    center.x() - radius, center.y() - radius,
+                    radius * 2, radius * 2,
+                ),
+                int(-self._angle * 16), 72 * 16,
             )
-            for i in range(12):
-                painter.setBrush(ink(theme.PRIMARY, 62 - i * 5))
-                painter.drawPie(
-                    field, int((-self._angle + i * 6) * 16), 6 * 16
-                )
             turn = math.radians(self._angle)
             edge = center + QPointF(math.cos(turn), math.sin(turn)) * radius
             painter.setPen(QPen(ink(theme.PRIMARY), 2))
@@ -1262,7 +1324,7 @@ class DriverCard(QFrame):
 class DriverLine(QFrame):
     """One installed driver with nothing offered for it."""
 
-    SHARES = (40, 20, 17, 14, 26)
+    SHARES = (36, 17, 15, 12, 34)
     selectable = False
 
     def __init__(self, view: dict, heading: bool = False, parent=None):

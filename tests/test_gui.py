@@ -451,11 +451,11 @@ def test_scan_shows_the_engines_own_messages_and_share(window, monkeypatch, qapp
         "Asking the catalog",
     ]
     assert window.scan_bar.value == 60  # never runs backwards
-    assert window.sweep._timer.isActive()
+    assert window.sweep.ticking
     assert window.scan_clock.text() == "0:00 so far"
     release.set()
     assert settle(qapp, window)
-    assert window.sweep._timer.isActive() is False
+    assert window.sweep.ticking is False
 
 
 def test_engine_scan_hands_over_emit_only_when_it_is_wanted(monkeypatch):
@@ -484,7 +484,7 @@ def test_engine_scan_hands_over_emit_only_when_it_is_wanted(monkeypatch):
         ),
         (
             fakes.no_updates(("nvidia", "ms_catalog")),
-            "Microsoft catalog and NVIDIA did not answer, so this check is "
+            "Microsoft Update Catalog and NVIDIA did not answer, so this check is "
             "not complete",
         ),
         (
@@ -515,6 +515,31 @@ def test_a_silent_source_is_never_a_clean_result(window, monkeypatch, qapp):
     assert "latest" not in shown and "newest" not in shown
 
 
+def test_an_offer_charon_cannot_compare_is_shown_and_never_picked(
+    window, monkeypatch, qapp
+):
+    unsure = fakes.Device(
+        driver=InstalledDriver(device_name="Dock", device_id="DOCK-1"),
+        status=STATUS_UNKNOWN,
+        update=fakes.Update("Dock driver"),
+        checked_by=("windows_update",),
+    )
+    asked = fakes.device("Camera", "CAM-1")  # asked, nothing newer offered
+    scan(qapp, window, monkeypatch, fakes.report([unsure, asked]))
+    assert window.manifest_title.text() == (
+        "1 update offered that Charon could not compare"
+    )
+    row = window._rows["DOCK-1"]
+    assert row.chip.text() == "NOT COMPARABLE" and row.selectable is False
+    assert window._rows["CAM-1"].asked_label.text() == (
+        "Windows Update, Microsoft Update Catalog"
+    )
+    assert window.empty_panel.isHidden()
+    assert window.btn_download.isHidden()
+    scan(qapp, window, monkeypatch, fakes.report([asked]))
+    assert window.empty_panel.isHidden() is False
+
+
 def test_results_come_in_groups_updates_first(window, monkeypatch, qapp):
     scan(qapp, window, monkeypatch, fakes.big_pc())
     assert window.manifest_title.text() == "12 updates found"
@@ -537,8 +562,9 @@ def test_a_card_shows_what_changes_and_where_it_comes_from(window, monkeypatch, 
     card = window._rows["PCI-GPU"]
     words = [x.text() for x in card.findChildren(hud.ElidedLabel)]
     for expected in (
-        "GeForce GT 9999 Ti", "NVIDIA", "32.0.15.8266", "Mar 12, 2026",
-        "32.0.15.8278", "Sep 30, 2026", "882 MB",
+        # Both versions in the maker's own numbers.
+        "GeForce GT 9999 Ti", "NVIDIA", "582.66", "Mar 12, 2026",
+        "582.78", "Sep 30, 2026", "882 MB",
     ):
         assert expected in words
     assert card.security.isHidden() is False
@@ -752,7 +778,9 @@ def test_only_what_this_visit_downloaded_is_passed_on(window, monkeypatch, qapp)
         step()
         assert settle(qapp, window)
     assert seen["only"] == [fakes.applied(devices[0]).entry.identity]
-    assert window.summary_title.text() == "1 of 2 drivers were installed"
+    assert window.summary_title.text() == (
+        "1 of 2 drivers were installed successfully"
+    )
     assert states(window.summary_rows) == [
         ("PCI-GPU", "INSTALLED"), ("PCI-NET", "NOT DOWNLOADED"),
     ]
@@ -792,7 +820,7 @@ def test_held_skipped_and_withdrawn_drivers_are_all_named(window, monkeypatch, q
     assert states(window.summary_rows) == [
         ("PCI-GPU", "NO LONGER OFFERED"), ("PCI-NET", "FAILED"), ("HDA-1", "HELD BACK"),
     ]
-    assert window.summary_title.text() == "No driver was installed"
+    assert window.summary_title.text() == "No driver was installed successfully"
     assert "complete" not in window.summary_title.text()
     # A failed install may still have changed the device.
     assert "#41" in window.summary_point.text()
@@ -1011,7 +1039,7 @@ def test_rows_and_chips_have_names_for_screen_readers(window, monkeypatch, qapp)
         assert row.accessibleName()
     gpu = window._rows["PCI-GPU"]
     assert gpu.checkbox.accessibleName() == (
-        "Update GeForce GT 9999 Ti to version 32.0.15.8278"
+        "Update GeForce GT 9999 Ti to version 582.78"
     )
     window.work_rows.fill(fakes.three_updates())
     row = window.work_rows.rows[0]
@@ -1021,7 +1049,7 @@ def test_rows_and_chips_have_names_for_screen_readers(window, monkeypatch, qapp)
 
 
 def running_timers(window):
-    return [w for w in window.findChildren(hud.Moving) if w._timer.isActive()]
+    return [w for w in window.findChildren(hud.Moving) if w.ticking]
 
 
 def test_no_timer_runs_while_the_window_rests(window, monkeypatch, qapp):
@@ -1043,6 +1071,7 @@ def test_no_timer_runs_while_the_window_rests(window, monkeypatch, qapp):
     spin(qapp, 2.0)
     assert window.ticket.stamp_progress == 1.0
     assert running_timers(window) == []
+    assert not any(c.isActive() for c in hud._Clock._by_pace.values())
 
 
 def test_motion_stops_while_the_window_is_minimized(window, monkeypatch, qapp):

@@ -89,7 +89,10 @@ SIZE_SMALL, SIZE_NOTE, SIZE_BODY, SIZE_LEAD, SIZE_TITLE, SIZE_WORDMARK = (
 )
 RADIUS = 12
 
-FONT_FAMILIES = ("Segoe UI Variable Text", "Segoe UI", "Inter", "sans-serif")
+# One family, and one that every Windows has. Naming a family that is
+# missing makes Qt open every font on the PC to look for it, which
+# cost most of the first start.
+FONT_FAMILY = "Segoe UI"
 
 # Chip states: (text, border, fill).
 CHIP_STYLES = {
@@ -114,11 +117,10 @@ def _chip_rules() -> str:
 
 def stylesheet() -> str:
     """The application-wide stylesheet. One sheet, every screen."""
-    family = ", ".join(f'"{name}"' for name in FONT_FAMILIES)
     return f"""
 QWidget {{
     color: {TEXT};
-    font-family: {family};
+    font-family: "{FONT_FAMILY}";
     font-size: {SIZE_BODY}px;
 }}
 QMainWindow {{ background: {BG}; }}
@@ -127,6 +129,12 @@ QLabel#wordmark {{
     font-size: {SIZE_WORDMARK}px;
     font-weight: 700;
     letter-spacing: 9px;
+}}
+QLabel#wordmarkEnd {{
+    font-size: {SIZE_WORDMARK}px;
+    font-weight: 300;
+    letter-spacing: 5px;
+    color: {TEXT_FAINT};
 }}
 QLabel#screenTitle {{ font-size: {SIZE_TITLE}px; font-weight: 600; }}
 QLabel#lead {{ font-size: {SIZE_LEAD}px; }}
