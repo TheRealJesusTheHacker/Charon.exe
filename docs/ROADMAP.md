@@ -309,6 +309,32 @@ crossing; the manifest is the cargo record of what was carried.
   as the other phases: an exported manifest from a real scan on
   aroura, checked against Device Manager and the ledger.
 
+## Phase 7 — The makers' own sources
+
+**Status: BUILT — v1.1.0.** Windows Update offers only a part of the
+drivers that exist, and hardly any current graphics driver. The owner
+widened the rule from "Windows Update only" to **official sources only**.
+
+- `charon/sources.py` decides who is asked. `charon/nvidia.py` asks
+  NVIDIA about its cards. `charon/ms_catalog.py` asks the Microsoft
+  Update Catalog about devices that run on their maker's driver, have
+  none, or report a driver problem.
+- An offer has to be proven before it is shown: same maker, this Windows,
+  this processor, newer by version and by date, and a hardware id that
+  fits at least as exactly as the installed driver's. When the facts do
+  not settle it, Charon offers nothing.
+- `charon/fetch.py` is the only door to the internet: HTTPS, a fixed list
+  of Microsoft and NVIDIA hosts, redirects checked, sizes limited.
+- `charon/package_checks.py` proves a package by checksum, signature,
+  signer and INF. `charon/maker_packages.py` does this after the download
+  and again, in a folder only administrators can change, right before the
+  install.
+- `charon/package_install.py` holds the only two install commands for
+  these packages. They run behind the same toll gate, one at a time, with
+  the same device check.
+- The earlier phases above describe the state when they were built. Where
+  they say Windows Update is the only channel, this phase replaces them.
+
 ## Later / backlog
 
 - **Single self-installing `Charon.exe` — CLOSED (2026-10-21).**
@@ -320,8 +346,9 @@ crossing; the manifest is the cargo record of what was carried.
   CLOSED (2026-10-21).** Drivers do not expire monthly and
   Windows Update already reminds; a reminder surface is scope
   in search of a need.
-- Signed update-feed / vendor-catalog expansion beyond Windows Update,
-  only if it can be done with verified provenance.
+- More makers that can be asked directly (AMD, Intel graphics, PC
+  makers), only where the maker runs an official service and every
+  package can be proven by signature.
 
 ## Standing rules
 

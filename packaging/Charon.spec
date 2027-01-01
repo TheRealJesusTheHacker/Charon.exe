@@ -94,8 +94,6 @@ a = Analysis(
         "win32com.client",
         "pythoncom",
         "pywintypes",
-        # HTTPS for the official driver sources.
-        "ssl",
     ],
     hookspath=[],
     hooksconfig={},

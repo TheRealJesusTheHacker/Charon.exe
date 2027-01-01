@@ -1,30 +1,21 @@
 name: build-release
 
-# Builds Charon's portable edition when a release is published:
-#   * checks the release tag against charon.__version__ (a vX.Y.Z
-#     tag that disagrees with the code never ships)
-#   * runs the full test suite (GUI tests run offscreen)
-#   * builds the portable edition with PyInstaller — a one-folder
-#     build from packaging/Charon.spec (Charon.exe plus its
-#     runtime libraries in one folder; no install, no Python on
-#     the target machine)
-#   * greps the PyInstaller warn file for the lazy-import
-#     watchlist (the pywin32 COM stack Charon's Windows Update
-#     seams import inside functions, and PySide6) — a build that
-#     silently dropped either fails HERE, not on a user's machine
-#   * smoke-tests the staged portable exe (starts it offscreen;
-#     a GUI that dies on launch fails the run)
-#   * zips the portable folder as CharonPortable.zip, writes
-#     SHA256SUMS.txt covering it, and attaches both to the release
+# Builds Charon's portable edition.
 #
-# workflow_dispatch runs the same pipeline as a dry run (tests,
-# build, smoke test, zip, checksums) but attaches nothing to any
-# release — it exists so the pipeline can be verified without
-# cutting a release.
+# On a pull request or a manual run: tests, build, smoke test, zip and
+# checksum. The zip is kept as an artifact of the run and nothing is
+# published, so a release is rehearsed before it exists.
+#
+# On a published release the same build runs on the tag (which has to
+# match charon.__version__), then the files are attached to the release,
+# and only then they are signed.
 on:
   release:
     types: [published]
   workflow_dispatch:
+  pull_request:
+    paths-ignore:
+      - "**.md"
 
 permissions:
   contents: read
@@ -32,17 +23,13 @@ permissions:
 jobs:
   build-portable:
     runs-on: windows-latest
-    permissions: { contents: write }
     steps:
-      # Actions pinned to full commit SHAs (supply-chain hardening,
-      # the same pins the Argus release workflow uses; SHAs verified
-      # against the upstream repos with `git ls-remote` on
-      # 2026-10-19): a moved tag must never change what a release
-      # build runs.
-      - name: Check out the release tag (or the dispatched ref)
+      # Actions are pinned to commits: a moved tag must never change what
+      # a release build runs.
+      - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.ref_name }}
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -52,7 +39,7 @@ jobs:
       - name: Check the release tag matches the code version
         if: github.event_name == 'release'
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:GITHUB_REF_NAME
           $init = Get-Content charon/__init__.py -Raw
           if ($init -notmatch '__version__\s*=\s*"([^"]+)"') {
             Write-Host "Could not read __version__ from charon/__init__.py."
@@ -140,8 +127,41 @@ jobs:
           "$hash  CharonPortable.zip" | Out-File -FilePath dist\SHA256SUMS.txt -Encoding ascii
           Get-Content dist\SHA256SUMS.txt
 
-      - name: Attach the portable edition and checksums to the release
-        if: github.event_name == 'release'
+      - name: Keep the build with this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CharonPortable
+          path: |
+            dist/CharonPortable.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    if: github.event_name == 'release'
+    needs: build-portable
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - name: Fetch the tested build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: CharonPortable
+          path: dist
+
+      - name: Attach it to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload ${{ github.ref_name }} dist/CharonPortable.zip dist/SHA256SUMS.txt --clobber --repo ${{ github.repository }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          gh release upload "$GITHUB_REF_NAME" dist/CharonPortable.zip dist/SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+
+  sign:
+    if: github.event_name == 'release'
+    needs: publish
+    permissions:
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/release-signing-sbom.yml
+    with:
+      tag: ${{ github.event.release.tag_name }}

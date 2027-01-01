@@ -17,11 +17,17 @@ folder and double-click Charon.exe. That is all: nothing is
 installed, nothing is registered, and deleting the folder
 removes the program.
 
-Run as administrator when the crossing reaches the toll or the
-apply step - Windows requires it to create a restore point or
-install a driver. Scanning is not administrator work. (Right-
-click Charon.exe and choose "Run as administrator" for a full
-crossing.)
+Scanning needs no administrator rights. Making a restore point
+and installing a driver do. Charon offers a button that restarts
+it as administrator; Windows then asks you to confirm.
+
+WHERE THE DRIVERS COME FROM
+---------------------------
+Windows Update, the Microsoft Update Catalog and, for NVIDIA
+graphics cards, NVIDIA itself. Nothing else: Charon never uses
+third-party driver sites. AMD, Intel graphics and PC makers such
+as Dell or HP cannot be asked directly yet. Charon names the
+maker's own support page for those.
 
 WHAT'S DIFFERENT FROM RUNNING FROM SOURCE (honest list)
 -------------------------------------------------------
@@ -36,10 +42,11 @@ WHAT'S DIFFERENT FROM RUNNING FROM SOURCE (honest list)
   crossings, and restore points live in Windows System Restore
   on the machine, so the record stays with the machine it
   describes even when Charon itself arrives on a USB stick.
-- Downloaded drivers are staged by the Windows Update channel
-  into the Windows Update cache on the machine, exactly as
-  from source. Charon never downloads drivers from third-party
-  driver sites.
+- Drivers from Windows Update wait in the Windows Update cache.
+  Drivers from NVIDIA and the Update Catalog wait in
+  %PROGRAMDATA%\Charon\packages and are removed after they were
+  installed. A log for troubleshooting is in
+  %PROGRAMDATA%\Charon\logs. It stays on the PC.
 - The command line is still there: run Charon.exe with a verb
   (scan, download, toll, apply, manifest, gui) from a terminal in this
   folder and it behaves as it does from source.
