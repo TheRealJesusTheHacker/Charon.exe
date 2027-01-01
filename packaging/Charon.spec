@@ -1,43 +1,30 @@
-# PyInstaller spec for CHARON.EXE — the portable edition.
+# PyInstaller spec for CHARON.EXE, the portable edition.
 #
 # Build (from the repo root, on Windows):
 #     pyinstaller packaging/Charon.spec --noconfirm
-# Output: dist/Charon/  (a one-folder build: Charon.exe plus its
-# runtime libraries in the same folder)
+# Output: dist/Charon/, one folder with Charon.exe and its libraries.
 #
-# One-FOLDER, not one-file, on purpose: this is the portable
-# edition. The whole folder unzips anywhere — a USB stick for the
-# Sentinel IT Toolkit included — and runs with no install and no
-# Python on the machine. A one-folder build also starts faster and
-# shows its contents honestly; nothing is unpacked to a temp
-# folder at launch.
+# One FOLDER, not one file, on purpose: it unzips anywhere, runs with
+# no install and no Python on the machine, starts faster, and shows
+# its contents honestly. Nothing is unpacked to a temp folder.
 #
-# No console window: the portable edition is the window. The
-# launcher (packaging/launch_charon.py) opens the GUI when run
-# with no arguments and routes any argument to the same CLI the
-# source tree runs.
+# No console window. The launcher (packaging/launch_charon.py) opens
+# the window when started without arguments and hands any argument to
+# the same command line the source tree runs.
 #
-# PySide6 is bundled by PyInstaller's Qt hooks. The pywin32 COM
-# stack is pulled in via hiddenimports because Charon's Windows
-# Update Agent seams import it lazily, inside functions, by
-# design (charon/wua.py, charon/wua_download.py,
-# charon/wua_install.py) — the package imports cleanly on any
-# platform, so static analysis never sees those imports on its
-# own. The release workflow greps the PyInstaller warn file for
-# exactly these names, so a build that silently dropped them
-# fails there instead of on a user's machine.
+# The pywin32 COM stack is named in hiddenimports because Charon's
+# Windows Update seams import it inside functions, by design. The
+# release workflow greps the PyInstaller warn file for these names, so
+# a build that dropped them fails there instead of on a user's PC.
 #
-# Charon ships no data files: the theme is code, the palette is
-# code, and the test fixtures are not part of the product — so
-# datas is empty and that is correct, not an omission.
+# Charon ships no data files: theme, emblem and window icon are code.
+# packaging/charon.ico is only for the exe itself and is drawn by
+# packaging/make_icon.py.
 
-from pathlib import Path
+import re
+from pathlib import Path, PureWindowsPath
 
-# PyInstaller 6 does NOT inject the Windows version-info classes
-# into the spec namespace — they must be imported explicitly, or
-# the build dies with NameError the first time the spec runs
-# (the same lesson Argus recorded in its spec). Import exactly
-# the classes used below.
+# PyInstaller 6 does not put these into the spec's namespace.
 from PyInstaller.utils.win32.versioninfo import (
     FixedFileInfo,
     StringFileInfo,
@@ -50,14 +37,19 @@ from PyInstaller.utils.win32.versioninfo import (
 
 ROOT = Path(SPECPATH).parent
 
-# Windows version resource for the exe: File Explorer, the task
-# manager, and SmartScreen all read THIS — an exe with no version
-# info looks anonymous. Version 1.0.6 matches charon.__version__
-# (the release workflow's tag check keeps them from drifting).
+# The version is written once, in charon/__init__.py. Read as text, so
+# building never runs the program.
+VERSION = re.search(
+    r'^__version__\s*=\s*"(\d+\.\d+\.\d+)"',
+    (ROOT / "charon" / "__init__.py").read_text(encoding="utf-8"),
+    re.MULTILINE,
+).group(1)
+NUMBERS = tuple(int(part) for part in VERSION.split(".")) + (0,)
+
 version_info = VSVersionInfo(
     ffi=FixedFileInfo(
-        filevers=(1, 0, 6, 0),
-        prodvers=(1, 0, 6, 0),
+        filevers=NUMBERS,
+        prodvers=NUMBERS,
         mask=0x3F,
         flags=0x0,
         OS=0x40004,
@@ -71,22 +63,19 @@ version_info = VSVersionInfo(
                 StringTable(
                     "040904B0",
                     [
-                        StringStruct(
-                            "CompanyName", "Sentinel Safeguard LLC"
-                        ),
+                        StringStruct("CompanyName", "Sentinel Safeguard LLC"),
                         StringStruct(
                             "FileDescription",
                             "CHARON.EXE - Windows driver updater",
                         ),
-                        StringStruct("FileVersion", "1.0.6.0"),
+                        StringStruct("FileVersion", f"{VERSION}.0"),
                         StringStruct("InternalName", "Charon"),
                         StringStruct(
-                            "LegalCopyright",
-                            "(c) Sentinel Safeguard LLC",
+                            "LegalCopyright", "(c) Sentinel Safeguard LLC"
                         ),
                         StringStruct("OriginalFilename", "Charon.exe"),
                         StringStruct("ProductName", "CHARON.EXE"),
-                        StringStruct("ProductVersion", "1.0.6"),
+                        StringStruct("ProductVersion", VERSION),
                     ],
                 )
             ]
@@ -101,19 +90,74 @@ a = Analysis(
     binaries=[],
     datas=[],
     hiddenimports=[
-        # Windows Update Agent COM stack (lazy imports in the
-        # charon/wua*.py seams, Windows-only by design).
         "win32com",
         "win32com.client",
         "pythoncom",
         "pywintypes",
+        # HTTPS for the official driver sources.
+        "ssl",
     ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=[
+        # Python's own parts nobody here uses.
+        "tkinter",
+        "unittest",
+        "pydoc",
+        "doctest",
+        "pip",
+        "setuptools",
+        "numpy",
+        "PIL",
+        # pywin32's editor and dialog classes.
+        "pythonwin",
+        "win32ui",
+        "win32uiole",
+        "dde",
+        # Qt parts the window does not use.
+        "PySide6.QtNetwork",
+        "PySide6.QtQml",
+        "PySide6.QtQuick",
+        "PySide6.QtSvg",
+        "PySide6.QtPdf",
+        "PySide6.QtOpenGL",
+        "PySide6.QtWebEngineCore",
+    ],
     noarchive=False,
 )
+
+# PyInstaller's Qt hooks bring every plugin, and each plugin brings its
+# libraries: Quick, QML, PDF, network, a software OpenGL. Charon draws
+# plain widgets, loads no picture files and makes no connection through
+# Qt, so it keeps three Qt libraries and two platform plugins. The
+# offscreen one is what the release workflow starts the exe with.
+QT_LIBRARIES = {"qt6core.dll", "qt6gui.dll", "qt6widgets.dll"}
+QT_PLUGINS = {"qwindows.dll", "qoffscreen.dll"}
+
+
+def wanted(name: str) -> bool:
+    path = PureWindowsPath(name.lower())
+    if path.parts[0] != "pyside6":
+        return True
+    if "translations" in path.parts:
+        return False
+    if "plugins" in path.parts:
+        return path.name in QT_PLUGINS
+    if path.name.startswith("qt6"):
+        return path.name in QT_LIBRARIES
+    return not path.name.startswith(
+        ("opengl32sw", "d3dcompiler", "libcrypto", "libssl")
+    )
+
+
+a.binaries = [item for item in a.binaries if wanted(item[0])]
+a.datas = [item for item in a.datas if wanted(item[0])]
+kept = {PureWindowsPath(item[0]).name.lower() for item in a.binaries}
+missing = (QT_LIBRARIES | QT_PLUGINS) - kept
+if missing:
+    raise SystemExit(f"The window cannot start without: {sorted(missing)}")
+
 pyz = PYZ(a.pure)
 
 exe = EXE(
@@ -134,6 +178,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=str(ROOT / "packaging" / "charon.ico"),
     version=version_info,
 )
 
