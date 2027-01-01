@@ -50,7 +50,6 @@ import logging
 import re
 import secrets
 import socket
-import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -65,6 +64,7 @@ from .download import (
     default_ledger_path,
     load_ledger,
 )
+from .winsys import PS_UTF8, ToolTimeout, powershell_args, run_hidden
 
 log = logging.getLogger("charon.toll")
 
@@ -252,7 +252,7 @@ class RestorePointBackend(Protocol):
 # changing what Charon asks Windows about restore points is a
 # deliberate, reviewable act.
 TOLL_PROBE_SCRIPT = (
-    "$principal = New-Object Security.Principal.WindowsPrincipal("
+    PS_UTF8 + "$principal = New-Object Security.Principal.WindowsPrincipal("
     "[Security.Principal.WindowsIdentity]::GetCurrent()); "
     "$admin = $principal.IsInRole("
     "[Security.Principal.WindowsBuiltInRole]::Administrator); "
@@ -271,7 +271,7 @@ TOLL_PROBE_SCRIPT = (
 )
 
 RP_LIST_SCRIPT = (
-    "Get-ComputerRestorePoint | "
+    PS_UTF8 + "Get-ComputerRestorePoint | "
     "Select-Object SequenceNumber, Description, CreationTime, "
     "RestorePointType | ConvertTo-Json -Depth 4"
 )
@@ -280,10 +280,6 @@ RP_CREATE_SCRIPT_TEMPLATE = (
     "Checkpoint-Computer -Description '{description}' "
     "-RestorePointType 'MODIFY_SETTINGS'"
 )
-
-
-def _ps_args(script: str) -> list[str]:
-    return ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
 
 
 class PowerShellRunner:
@@ -296,14 +292,8 @@ class PowerShellRunner:
 
     def run(self, args: list[str], timeout: int = 120) -> str:
         try:
-            proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
-                args,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            proc = run_hidden(args, timeout=timeout)
+        except (OSError, ToolTimeout) as exc:
             raise TollBackendError(f"{type(exc).__name__}: {exc}") from exc
         if proc.returncode != 0:
             raise TollBackendError(
@@ -321,7 +311,7 @@ class PowerShellRestoreBackend:
         self._runner = runner if runner is not None else PowerShellRunner()
 
     def probe(self) -> TollProbe:
-        raw = self._runner.run(_ps_args(TOLL_PROBE_SCRIPT))
+        raw = self._runner.run(powershell_args(TOLL_PROBE_SCRIPT))
         return parse_probe_json(raw)
 
     def create_restore_point(self, description: str) -> None:
@@ -332,10 +322,10 @@ class PowerShellRestoreBackend:
             raise ValueError(f"unsafe restore-point description: {description!r}")
         script = RP_CREATE_SCRIPT_TEMPLATE.format(description=description)
         # A checkpoint can take minutes on a busy machine.
-        self._runner.run(_ps_args(script), timeout=900)
+        self._runner.run(powershell_args(script), timeout=900)
 
     def list_restore_points(self) -> list[RestorePointInfo]:
-        raw = self._runner.run(_ps_args(RP_LIST_SCRIPT))
+        raw = self._runner.run(powershell_args(RP_LIST_SCRIPT))
         return parse_restore_points_json(raw)
 
 

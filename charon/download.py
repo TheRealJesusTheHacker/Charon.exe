@@ -44,6 +44,7 @@ from .model import (
     UpdateCandidate,
     format_date,
 )
+from .winsys import program_data_folder
 
 log = logging.getLogger("charon.download")
 
@@ -428,8 +429,7 @@ def default_ledger_path() -> Path:
     a setting — losing it loses history, never safety.
     """
     if sys.platform.startswith("win"):
-        base = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
-        return base / "Charon" / LEDGER_FILENAME
+        return program_data_folder() / "Charon" / LEDGER_FILENAME
     base = Path(
         os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")
     )

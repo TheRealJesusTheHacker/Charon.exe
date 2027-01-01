@@ -53,6 +53,7 @@ from .model import (
     ScanReport,
     format_date,
 )
+from .winsys import documents_folder
 
 log = logging.getLogger("charon.manifest")
 
@@ -453,7 +454,7 @@ def _as_date(value):
 
 def default_manifest_path() -> Path:
     """Where the window saves the manifest: the owner's Documents."""
-    return Path.home() / "Documents" / MANIFEST_FILENAME
+    return documents_folder() / MANIFEST_FILENAME
 
 
 def _render(manifest: PassengerManifest, fmt: str) -> str:
