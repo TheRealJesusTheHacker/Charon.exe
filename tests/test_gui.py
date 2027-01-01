@@ -1404,3 +1404,15 @@ def test_manifest_button_failure_is_a_designed_screen(window, monkeypatch, qapp)
     assert window.message_title.text() == "The passenger manifest couldn't be saved"
     assert "couldn't write the passenger manifest" in window.message_body.text()
     assert "fake disk detail" not in window.message_body.text()
+
+
+def test_headline_when_a_source_answered_only_in_part():
+    from charon.model import SourceStatus
+
+    report = fakes.small_pc(("ms_catalog",))
+    report.source_status = [
+        SourceStatus(s.id, s.label, s.answered, partial=not s.answered)
+        for s in report.source_status
+    ]
+    said = "Microsoft Update Catalog answered only in part"
+    assert gui.scan_headline(report) == f"3 updates found, but {said}"

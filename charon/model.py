@@ -121,6 +121,8 @@ class SourceStatus:
     label: str
     answered: bool
     message: str = ""
+    # Answered for some devices, then no more.
+    partial: bool = False
 
 
 @dataclass(frozen=True)
@@ -301,6 +303,7 @@ class ScanReport:
                     label=str(raw.get("label") or ""),
                     answered=raw.get("answered") is True,
                     message=str(raw.get("message") or ""),
+                    partial=raw.get("partial") is True,
                 )
                 for raw in _list_or_empty(data.get("source_status"))
                 if isinstance(raw, dict)
@@ -321,6 +324,7 @@ class ScanReport:
                     "label": s.label,
                     "answered": s.answered,
                     "message": s.message,
+                    "partial": s.partial,
                 }
                 for s in self.source_status
             ],

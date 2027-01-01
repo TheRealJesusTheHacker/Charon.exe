@@ -9,8 +9,7 @@ name: Release signing + SBOM
 # started by hand for a release that already exists.
 #
 # To verify:
-#   cosign verify-blob SHA256SUMS.txt --signature SHA256SUMS.txt.sig \
-#     --certificate SHA256SUMS.txt.cert \
+#   cosign verify-blob SHA256SUMS.txt --bundle SHA256SUMS.txt.sigstore.json \
 #     --certificate-identity-regexp "https://github.com/TheRealJesusTheHacker/.*" \
 #     --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 #   sha256sum -c SHA256SUMS.txt
@@ -60,9 +59,7 @@ jobs:
           gh release download "$TAG" \
             --dir assets --pattern '*'
           # Never checksum our own outputs if this workflow re-runs.
-          rm -f assets/sbom.spdx.json assets/SHA256SUMS.txt \
-                assets/SHA256SUMS.txt.sig assets/SHA256SUMS.txt.cert \
-                assets/sbom.spdx.json.sig assets/sbom.spdx.json.cert
+          rm -f assets/sbom.spdx.json* assets/SHA256SUMS.txt*
           ls -la assets
 
       - name: Build SHA256SUMS.txt over the release assets
@@ -82,18 +79,16 @@ jobs:
       - name: Sign SHA256SUMS.txt and the SBOM (keyless)
         run: |
           cosign sign-blob --yes SHA256SUMS.txt \
-            --output-signature SHA256SUMS.txt.sig \
-            --output-certificate SHA256SUMS.txt.cert
+            --bundle SHA256SUMS.txt.sigstore.json
           cosign sign-blob --yes sbom.spdx.json \
-            --output-signature sbom.spdx.json.sig \
-            --output-certificate sbom.spdx.json.cert
+            --bundle sbom.spdx.json.sigstore.json
 
-      - name: Upload signatures + SBOM to the release 
+      - name: Upload signatures + SBOM to the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
           gh release upload "$TAG" \
-            SHA256SUMS.txt SHA256SUMS.txt.sig SHA256SUMS.txt.cert \
-            sbom.spdx.json sbom.spdx.json.sig sbom.spdx.json.cert \
+            SHA256SUMS.txt SHA256SUMS.txt.sigstore.json \
+            sbom.spdx.json sbom.spdx.json.sigstore.json \
             --clobber

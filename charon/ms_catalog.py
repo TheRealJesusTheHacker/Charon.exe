@@ -32,9 +32,11 @@ import json
 import logging
 import re
 import threading
+import os
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date
+from pathlib import Path
 from typing import Callable
 from urllib.parse import quote
 
@@ -55,8 +57,8 @@ from .winsys import WindowsFacts
 log = logging.getLogger("charon.ms_catalog")
 
 _PAGE_SIZE = 25
-#: Entries looked at closely per hardware id, newest first.
-_DETAIL_LIMIT = 4
+#: Entries looked at closely per device, newest first.
+_DETAIL_LIMIT = 8
 
 _SKIPPED_CLASSES = frozenset(
     {"FIRMWARE", "SOFTWARECOMPONENT", "EXTENSION", "SOFTWAREDEVICE"}
@@ -138,6 +140,10 @@ class CatalogFile:
     sha256: str  # hex
 
 
+class CatalogBusy(Exception):
+    """Microsoft asks to wait: too many searches in a short time."""
+
+
 # ----------------------------------------------------------------------
 # Reading the pages
 # ----------------------------------------------------------------------
@@ -160,6 +166,8 @@ def _us_date(text: str) -> date | None:
 
 
 def parse_search_page(page: str) -> CatalogPage:
+    if "_searchThrottled" in page:
+        raise CatalogBusy
     rows = []
     for found in re.finditer(
         r'<tr id="([0-9a-f-]{36})_R\d+"(.*?)</tr>', page, re.S
@@ -243,17 +251,115 @@ def parse_download_dialog(page: str) -> list[CatalogFile]:
 # ----------------------------------------------------------------------
 
 
+class SearchMemory:
+    """Search answers of the last hours, in a small file.
+
+    The catalog allows only so many searches in a few minutes, and
+    Charon scans again after it was restarted as administrator. Any
+    program may write to this file, so it is read as a hint and nothing
+    more: what is offered is looked up again entry by entry, and what
+    is installed is proven by its signature.
+    """
+
+    _KEEP_SECONDS = 12 * 3600
+    _SIZE_LIMIT = 4 * 1024 * 1024
+
+    def __init__(self, path: Path, now: Callable[[], float] = time.time):
+        self._path = Path(path)
+        self._now = now
+        self._lock = threading.Lock()
+        self._answers: dict[str, dict] = {}
+        try:
+            if self._path.stat().st_size <= self._SIZE_LIMIT:
+                found = json.loads(self._path.read_text(encoding="utf-8"))
+                self._answers = {
+                    words: entry
+                    for words, entry in found.items()
+                    if self._page(entry) is not None
+                }
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    def _page(self, entry) -> CatalogPage | None:
+        try:
+            if not 0 <= self._now() - entry["at"] < self._KEEP_SECONDS:
+                return None
+            rows = []
+            for raw in entry["rows"]:
+                day, size = raw["driver_date"], raw["size_bytes"]
+                texts = {
+                    name: raw[name]
+                    for name in (
+                        "update_id", "title", "products", "kind", "version"
+                    )
+                }
+                if not all(isinstance(t, str) for t in texts.values()):
+                    return None
+                rows.append(
+                    CatalogRow(
+                        **texts,
+                        driver_date=date.fromisoformat(day) if day else None,
+                        size_bytes=int(size) if size is not None else None,
+                    )
+                )
+            return CatalogPage(int(entry["total"]), tuple(rows))
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def get(self, words: str) -> CatalogPage | None:
+        with self._lock:
+            entry = self._answers.get(words)
+        return self._page(entry) if entry else None
+
+    def put(self, words: str, page: CatalogPage) -> None:
+        rows = [
+            {
+                **asdict(row),
+                "driver_date": row.driver_date.isoformat()
+                if row.driver_date
+                else None,
+            }
+            for row in page.rows
+        ]
+        with self._lock:
+            self._answers[words] = {
+                "at": self._now(), "total": page.total, "rows": rows
+            }
+
+    def save(self) -> None:
+        with self._lock:
+            text = json.dumps(self._answers)
+        part = self._path.with_name(f"{self._path.name}.{os.getpid()}.part")
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            part.write_text(text, encoding="utf-8")
+            os.replace(part, self._path)
+        except OSError as exc:
+            # A file of the administrator copy; the next scan asks again.
+            log.info("search answers not saved: %s", exc)
+            try:
+                part.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 class Catalog:
     """One conversation with the catalog: answers are kept for the run
     and questions start with a short pause between them."""
 
     _PAUSE = 0.15
-    # Under load the catalog sends an error page with status 200. A
-    # moment later the same question is answered.
+    # Now and then a page comes back broken. A moment later the same
+    # question is answered.
     _TRY_AGAIN_AFTER = (1.0, 3.0)
 
-    def __init__(self, fetcher, sleep: Callable[[float], None] = time.sleep):
+    def __init__(
+        self,
+        fetcher,
+        sleep: Callable[[float], None] = time.sleep,
+        memory: SearchMemory | None = None,
+    ):
         self._fetcher = fetcher
+        self._memory = memory
         self._sleep = sleep
         self._answers: dict[tuple[str, str], object] = {}
         self._locks: dict[tuple[str, str], threading.Lock] = {}
@@ -283,12 +389,19 @@ class Catalog:
         raise AssertionError("unreachable")
 
     def search(self, words: str) -> CatalogPage:
+        """The newest entries for these words, newest first."""
+        known = self._memory.get(words) if self._memory else None
+        if known is not None:
+            return known
         address = f"{CATALOG_SITE}Search.aspx?q={quote(words, safe='')}"
-        return self._ask(
+        page = self._ask(
             "search",
             words,
             lambda: parse_search_page(self._fetcher.get_text(address)),
         )
+        if self._memory:
+            self._memory.put(words, page)
+        return page
 
     def details(self, update_id: str) -> CatalogDetails:
         return self._ask(
@@ -406,6 +519,31 @@ def lookup_ids(driver: InstalledDriver) -> list[str]:
     if driver.matching_id in ids and not _may_be_replaced(driver):
         ids = ids[: ids.index(driver.matching_id) + 1]
     return [i for i in ids if _PRODUCT_ID.match(i)]
+
+
+def search_ids(driver: InstalledDriver) -> list[str]:
+    """The few ids worth a search. A search for an id also finds every
+    entry for a longer form of it, so the shortest form of each kind
+    covers the rest."""
+    ids = lookup_ids(driver)
+    plain = [i for i in ids if "&CC_" not in i and "&CTLR_" not in i] or ids
+    return [
+        i
+        for i in plain
+        if not any(i != other and i.startswith(other + "&") for other in plain)
+    ]
+
+
+def _board_id(driver: InstalledDriver, root: str) -> str:
+    """The form of ``root`` that names this very board, if there is one."""
+    return next(
+        (
+            i
+            for i in reversed(lookup_ids(driver))
+            if "&SUBSYS_" in i and i.startswith(root + "&")
+        ),
+        "",
+    )
 
 
 def why_not_asked(driver: InstalledDriver, facts: WindowsFacts) -> str:
@@ -538,22 +676,35 @@ def find_driver(
     Raises ``TimeoutError`` when the time for the whole scan is used
     up before this device was looked at completely.
     """
-    for hardware_id in lookup_ids(driver):
+    rows: list[CatalogRow] = []
+    for hardware_id in search_ids(driver):
         if out_of_time():
             raise TimeoutError
         page = catalog.search(hardware_id)
-        rows = list(page.rows)
-        if page.total > _PAGE_SIZE:
-            # Only the first page is read. Naming the Windows brings
-            # the entries made for it to the front.
-            name = "Windows 11" if facts.is_windows_11 else "Windows 10"
-            rows += catalog.search(f"{hardware_id} {name}").rows
-        offer = _best_proven(
-            driver, facts, catalog, rows, system_maker, out_of_time
-        )
-        if offer is not None:
-            return offer
-    return None
+        rows += page.rows
+        if page.total <= len(page.rows) or _reaches_back(driver, page):
+            continue
+        # More newer entries than one page shows. Narrower questions
+        # bring the ones for this board and this Windows to the front.
+        name = "Windows 11" if facts.is_windows_11 else "Windows 10"
+        board = _board_id(driver, hardware_id)
+        for words in ((board,) if board else ()) + (f"{hardware_id} {name}",):
+            if out_of_time():
+                raise TimeoutError
+            rows += catalog.search(words).rows
+    return _best_proven(driver, facts, catalog, rows, system_maker, out_of_time)
+
+
+def _reaches_back(driver: InstalledDriver, page: CatalogPage) -> bool:
+    """Is everything newer than the installed driver on this page? The
+    catalog lists the newest first."""
+    last = page.rows[-1].driver_date if page.rows else None
+    return (
+        not _may_be_replaced(driver)
+        and last is not None
+        and driver.driver_date is not None
+        and last <= driver.driver_date
+    )
 
 
 def _best_proven(driver, facts, catalog, rows, system_maker, out_of_time):
@@ -577,6 +728,8 @@ def _best_proven(driver, facts, catalog, rows, system_maker, out_of_time):
     newest_first = sorted(
         fitting.values(), key=lambda item: item[:2], reverse=True
     )
+    exactness = {i: place for place, i in enumerate(lookup_ids(driver))}
+    best = None
     for _day, _build, row in newest_first[:_DETAIL_LIMIT]:
         if out_of_time():
             raise TimeoutError
@@ -584,7 +737,11 @@ def _best_proven(driver, facts, catalog, rows, system_maker, out_of_time):
         matched = _belongs(driver, details, facts, system_maker)
         if not matched:
             continue
-        return UpdateCandidate(
+        # Windows prefers the more exact driver, so Charon does too.
+        place = exactness[matched[0]]
+        if best is not None and place >= best[0]:
+            continue
+        best = place, UpdateCandidate(
             title=row.title,
             driver_model=details.model,
             driver_class=driver.device_class,
@@ -600,4 +757,4 @@ def _best_proven(driver, facts, catalog, rows, system_maker, out_of_time):
             size_bytes=row.size_bytes,
             release_notes_url=details_address(row.update_id),
         )
-    return None
+    return best[1] if best else None

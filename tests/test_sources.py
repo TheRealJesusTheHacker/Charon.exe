@@ -98,3 +98,33 @@ def test_a_maker_charon_cannot_ask_is_named():
     assert "AMD" in note and "https://www.amd.com/" in note
     assert support_note(device(provider="Microsoft")) == ""
     assert sources._SUPPORT_PAGES["intel"][1].startswith("https://www.intel.com/")
+
+
+def test_when_the_catalog_asks_to_wait(monkeypatch):
+    asked = []
+
+    def soon_busy(d, *a, **k):
+        asked.append(d)
+        if len(asked) > 6:
+            raise ms_catalog.CatalogBusy
+
+    monkeypatch.setattr(ms_catalog, "find_driver", soon_busy)
+    lookup = ask([device(n) for n in range(40)])
+    status = by_id(lookup)["ms_catalog"]
+    assert status.partial and not status.answered
+    assert "6 of 40" in status.message and "five minutes" in status.message
+    assert len(asked) < 12
+
+
+def test_devices_with_a_problem_are_asked_about_first(monkeypatch):
+    asked = []
+    monkeypatch.setattr(sources, "_AT_ONCE", 1)
+    monkeypatch.setattr(
+        ms_catalog, "find_driver", lambda d, *a, **k: asked.append(d.device_name)
+    )
+    ask([
+        device(1, driver_date=date(2025, 1, 1)),
+        device(2, driver_date=date(2019, 1, 1)),
+        device(3, problem_code=28),
+    ])
+    assert asked == ["Device 3", "Device 2", "Device 1"]

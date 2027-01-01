@@ -211,6 +211,31 @@ def scan_sources(report) -> list[tuple[str, str, bool, str]]:
     return [("windows_update", "Windows Update", answered, "")]
 
 
+def partial_sources(report) -> list[str]:
+    """Sources that answered for some devices and then no more."""
+    return [
+        s.label or SOURCE_LABELS.get(s.id, s.id)
+        for s in getattr(report, "source_status", None) or []
+        if not s.answered and getattr(s, "partial", False)
+    ]
+
+
+def _what_is_missing(report) -> str:
+    """Which sources did not answer, or not completely; "" if none."""
+    partial = partial_sources(report)
+    silent = [
+        name
+        for _, name, answered, _ in scan_sources(report)
+        if not answered and name not in partial
+    ]
+    said = []
+    if silent:
+        said.append(f"{_join(silent)} did not answer")
+    if partial:
+        said.append(f"{_join(partial)} answered only in part")
+    return " and ".join(said)
+
+
 def open_offers(report) -> list:
     """Devices with an offer that could not be compared. Charon does
     not pick these; the owner is told about them."""
@@ -233,19 +258,16 @@ def not_checked(report) -> int:
 def scan_headline(report) -> str:
     """One true sentence about the scan. It never says that a driver
     is the newest there is, only what the sources said."""
-    silent = [name for _, name, answered, _ in scan_sources(report) if not answered]
+    missing = _what_is_missing(report)
     updates = report.updates_available
     if updates:
         found = f"{_plural(updates, 'update')} found"
-        return found + (f", but {_join(silent)} did not answer" if silent else "")
-    if silent:
-        who = (
-            "No source"
-            if len(silent) == len(scan_sources(report))
-            else _join(silent)
-        )
-        said = "answered" if who == "No source" else "did not answer"
-        return f"{who} {said}, so this check is not complete"
+        return found + (f", but {missing}" if missing else "")
+    if missing:
+        sources = scan_sources(report)
+        if not partial_sources(report) and not any(s[2] for s in sources):
+            missing = "No source answered"
+        return f"{missing}, so this check is not complete"
     strays, unsure = len(report.unmatched_updates), len(open_offers(report))
     if strays or unsure:
         problem = (
@@ -1233,7 +1255,9 @@ class MainWindow(QMainWindow):
             if updates
             else checked
         )
-        self.source_strip.show_sources([source[1:] for source in sources])
+        self.source_strip.show_sources(
+            [source[1:] for source in sources], partial_sources(report)
+        )
         complete = (
             all(answered for _, _, answered, _ in sources)
             and not not_checked(report)

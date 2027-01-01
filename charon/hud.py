@@ -1102,27 +1102,44 @@ class SourceStrip(QWidget):
     def items(self) -> list[tuple[str, bool]]:
         return list(self._items)
 
-    def show_sources(self, sources) -> None:
-        """``sources``: (label, answered, message) per source."""
+    def show_sources(self, sources, partial=()) -> None:
+        """``sources``: (label, answered, message) per source. ``partial``
+        names those that answered only for some devices."""
         while self._row.count():
             item = self._row.takeAt(0)
             if item.widget() is not None:
                 item.widget().deleteLater()
         self._items = [(name, answered) for name, answered, _ in sources]
         for name, answered, message in sources:
-            self._row.addWidget(_SourceMark(name, answered, message))
+            self._row.addWidget(
+                _SourceMark(name, answered, message, name in partial)
+            )
         self._row.addStretch(1)
         self.setVisible(bool(self._items))
 
 
 class _SourceMark(QWidget):
-    def __init__(self, name: str, answered: bool, message: str, parent=None):
+    def __init__(
+        self,
+        name: str,
+        answered: bool,
+        message: str,
+        partial: bool = False,
+        parent=None,
+    ):
         super().__init__(parent)
         self._answered = answered
+        self._partial = partial
         row = QHBoxLayout(self)
         row.setContentsMargins(26, 5, 12, 5)
         row.setSpacing(theme.SPACE_1 + 1)
-        said = "answered" if answered else "did not answer"
+        said = (
+            "answered"
+            if answered
+            else "answered in part"
+            if partial
+            else "did not answer"
+        )
         row.addWidget(ElidedLabel(name))
         row.addWidget(label(said, "note"))
         self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
@@ -1151,6 +1168,8 @@ class _SourceMark(QWidget):
                     center + QPointF(4, -3),
                 ]
             )
+        elif self._partial:
+            painter.drawLine(center + QPointF(-3.5, 0), center + QPointF(3.5, 0))
         else:
             painter.drawLine(center + QPointF(-3, -3), center + QPointF(3, 3))
             painter.drawLine(center + QPointF(3, -3), center + QPointF(-3, 3))

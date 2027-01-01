@@ -37,6 +37,14 @@ def no_internet(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_remembered_answers(monkeypatch, tmp_path_factory):
+    from charon import cli
+
+    path = tmp_path_factory.mktemp("memory") / "answers.json"
+    monkeypatch.setattr(cli, "memory_path", lambda: path)
+
+
+@pytest.fixture(autouse=True)
 def no_real_log(monkeypatch, tmp_path_factory):
     """The program's own log on this PC is not the tests' notebook."""
     from charon import applog

@@ -220,3 +220,104 @@ def test_maker_names():
     assert key("Intel(R) Corporation") == key("INTEL")
     assert key("Advanced Micro Devices, Inc.") == "amd"
     assert key("Silicon Labs") != key("Silicon Motion")
+
+
+# ----------------------------------------------------------------------
+# Few questions, because Microsoft allows only few
+# ----------------------------------------------------------------------
+
+
+def searches(fake):
+    return [url for url in fake.asked if "Search.aspx" in url]
+
+
+def test_one_question_covers_the_longer_forms_of_an_id():
+    bare = "PCI\\VEN_8086&DEV_A2A7"
+    driver = replace(
+        NET,
+        hardware_ids=(bare + "&SUBSYS_1&REV_00", bare + "&SUBSYS_1", bare + "&CC_0200"),
+        compatible_ids=(bare + "&REV_00", bare),
+        matching_id=bare,
+    )
+    assert ms_catalog.search_ids(driver) == [bare]
+    acpi = replace(NET, hardware_ids=("ACPI\\VEN_INT&DEV_3451", "ACPI\\INT3451"),
+                   matching_id="ACPI\\INT3451")
+    assert len(ms_catalog.search_ids(acpi)) == 2
+    assert ms_catalog.search_ids(replace(NET, matching_id=BOARD)) == [BOARD]
+
+
+class Full(FakeCatalog):
+    """More hits than one page shows; the page ends at ``last``."""
+
+    last = "1/1/2020"
+
+    def get_text(self, url, **more):
+        if "Search.aspx" not in url:
+            return super().get_text(url, **more)
+        self.asked.append(url)
+        return search_page(row(), row(OTHER, "Realtek - Net - 1.0", day=self.last), total=900)
+
+
+def test_a_page_that_reaches_back_needs_no_second_question():
+    fake = Full()
+    assert offer(fake=fake) and len(searches(fake)) == 1
+
+
+def test_a_page_full_of_newer_entries_is_narrowed_down():
+    fake = Full()
+    fake.last = "1/1/2026"
+    fake.details[OTHER] = details_page(version="1.0", day="1/1/2026")
+    assert offer(fake=fake)
+    asked = searches(fake)
+    assert len(asked) == 3
+    assert "SUBSYS_08581028" in asked[1] and "Windows%2011" in asked[2]
+
+
+def test_the_more_exact_driver_wins_over_the_newer_one():
+    fake = FakeCatalog(
+        rows=[row(OTHER, "Realtek - Net - 12.0.0.0", day="12/1/2026"), row()],
+        details={
+            OTHER: details_page(version="12.0.0.0", day="12/1/2026"),
+            ID: details_page(ids=(BOARD,)),
+        },
+    )
+    assert offer(fake=fake).hardware_ids == (BOARD,)
+
+
+def test_a_request_to_wait_is_obeyed_at_once():
+    class Throttled(FakeCatalog):
+        def get_text(self, url, **_):
+            self.asked.append(url)
+            return '<span id="ctl00_catalogBody_searchThrottled">Please wait</span>'
+
+    fake = Throttled()
+    with pytest.raises(ms_catalog.CatalogBusy):
+        offer(fake=fake)
+    assert len(fake.asked) == 1
+
+
+def test_answers_are_remembered_for_some_hours(tmp_path):
+    path, now = tmp_path / "answers.json", [1000.0]
+
+    def scan(fake):
+        memory = ms_catalog.SearchMemory(path, now=lambda: now[0])
+        found = find_driver(NET, WIN11, Catalog(fake, lambda s: None, memory))
+        memory.save()
+        return found
+
+    first, second, later = FakeCatalog(), FakeCatalog(), FakeCatalog()
+    assert scan(first) == scan(second)
+    assert searches(first) and not searches(second)
+    assert any("ScopedView" in url for url in second.asked)  # proven again
+    now[0] += 13 * 3600
+    assert scan(later) and searches(later)
+
+
+@pytest.mark.parametrize("text", [
+    "", "[]", "{", '{"x": 5}', '{"x": {"at": 1000, "total": 1, "rows": [{}]}}',
+    '{"x": {"at": "now", "total": 1, "rows": []}}',
+])
+def test_a_damaged_memory_is_ignored(tmp_path, text):
+    path = tmp_path / "answers.json"
+    path.write_text(text, encoding="utf-8")
+    assert ms_catalog.SearchMemory(path, now=lambda: 1000.0).get("x") is None

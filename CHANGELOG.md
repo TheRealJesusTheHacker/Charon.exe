@@ -19,6 +19,9 @@ same, and so is the law: no verified restore point, no install.
   signature, signer, and that the driver names your device: after the
   download, and again right before the install on a copy that only
   administrators can change.
+- Microsoft's catalog allows only so many searches in a few minutes. Charon
+  asks few, remembers the answers for the next scan, and says so when it
+  could not ask about every device.
 - For makers Charon cannot ask yet, the report names their support page.
 
 **Fixed**

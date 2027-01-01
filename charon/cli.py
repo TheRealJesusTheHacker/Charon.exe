@@ -98,7 +98,7 @@ from .model import (
     status_words,
 )
 from .platform_inventory import InventoryUnavailable, collect_inventory
-from .sources import ask_makers
+from .sources import ask_makers, memory_path
 from .toll import (
     EVENT_TOLL_CHECKING,
     EVENT_TOLL_CREATING,
@@ -249,6 +249,7 @@ def run_scan(
         system_maker=str(result.system.get("SystemManufacturer") or ""),
         fetcher=fetcher,
         tell=tell,
+        memory=memory_path(),
     )
     statuses = makers.statuses
     for status in statuses:

@@ -17,9 +17,12 @@ import queue
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
+from datetime import date
 from typing import Callable
 
 from . import ms_catalog, nvidia
+from .download import default_ledger_path
 from .fetch import FetchError, HttpsFetcher
 from .model import (
     GROUP_MAKER,
@@ -97,6 +100,7 @@ class _CatalogHealth:
         self._lock = threading.Lock()
         self._in_a_row = 0
         self.silent = False
+        self.busy = False
 
     def note(self, worked: bool) -> None:
         with self._lock:
@@ -104,13 +108,24 @@ class _CatalogHealth:
             if self._in_a_row >= _FAILURES_UNTIL_SILENT:
                 self.silent = True
 
+    def asked_to_wait(self) -> None:
+        self.busy = self.silent = True
 
-def _status(source: str, answered: bool, message: str) -> SourceStatus:
+
+def memory_path() -> Path:
+    """Where the catalog's answers wait for the next scan."""
+    return default_ledger_path().parent / "catalog-answers.json"
+
+
+def _status(
+    source: str, answered: bool, message: str, partial: bool = False
+) -> SourceStatus:
     return SourceStatus(
         id=source,
         label=SOURCE_LABELS[source],
         answered=answered,
         message=message,
+        partial=partial,
     )
 
 
@@ -124,6 +139,7 @@ def ask_makers(
     seconds: float = LOOKUP_SECONDS,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    memory: Path | None = None,
 ) -> MakerLookup:
     """Ask NVIDIA and the catalog about these drivers."""
     facts = facts or windows_facts()
@@ -187,6 +203,7 @@ def ask_makers(
         _ask_catalog(
             lookup, drivers, to_ask, facts, fetcher, system_maker, tell,
             out_of_time, max(1.0, seconds - (clock() - began)), sleep,
+            ms_catalog.SearchMemory(memory) if memory else None,
         )
         log.info("makers' sources: %.1f s", clock() - began)
 
@@ -207,11 +224,11 @@ def _with_note(answer: MakerAnswer, note: str) -> MakerAnswer:
 
 def _ask_catalog(
     lookup, drivers, to_ask, facts, fetcher, system_maker, tell,
-    out_of_time, seconds_left, sleep,
+    out_of_time, seconds_left, sleep, memory,
 ) -> None:
     label = SOURCE_LABELS[SOURCE_CATALOG]
     tell(f"Asking the {label}", 50, "")
-    catalog = ms_catalog.Catalog(fetcher, sleep)
+    catalog = ms_catalog.Catalog(fetcher, sleep, memory)
     health = _CatalogHealth()
 
     def ask(i: int):
@@ -225,6 +242,10 @@ def _ask_catalog(
                 system_maker=system_maker,
                 out_of_time=lambda: health.silent or out_of_time(),
             )
+        except ms_catalog.CatalogBusy:
+            log.warning("the catalog asks to wait")
+            health.asked_to_wait()
+            raise TimeoutError from None
         except (FetchError, ValueError) as exc:
             log.warning(
                 "catalog lookup failed: %s %s", exc, getattr(exc, "detail", "")
@@ -236,7 +257,15 @@ def _ask_catalog(
 
     waiting: queue.SimpleQueue = queue.SimpleQueue()
     answered: queue.SimpleQueue = queue.SimpleQueue()
-    for i in to_ask:
+    # Devices with a problem first, then the oldest drivers: if the
+    # catalog stops answering, the ones that matter most are done.
+    for i in sorted(
+        to_ask,
+        key=lambda i: (
+            not ms_catalog.has_problem(drivers[i]),
+            drivers[i].driver_date or date.min,
+        ),
+    ):
         waiting.put(i)
 
     def work() -> None:
@@ -283,9 +312,17 @@ def _ask_catalog(
     except queue.Empty:
         log.warning("catalog: the time ran out")
 
+    if memory is not None:
+        memory.save()
     complete = done == len(to_ask)
     if complete:
         message = f"Looked up {done} devices."
+    elif health.busy:
+        message = (
+            f"Microsoft allows only so many questions in a few minutes. "
+            f"{done} of {len(to_ask)} devices were looked up. Scan again in "
+            f"about five minutes for the rest."
+        )
     elif done:
         message = (
             f"Not finished: {done} of {len(to_ask)} devices were looked up "
@@ -293,7 +330,9 @@ def _ask_catalog(
         )
     else:
         message = f"The {label} didn't answer."
-    lookup.statuses.append(_status(SOURCE_CATALOG, complete, message))
+    lookup.statuses.append(
+        _status(SOURCE_CATALOG, complete, message, partial=0 < done < len(to_ask))
+    )
     tell(
         f"{label}: {message}",
         80,
