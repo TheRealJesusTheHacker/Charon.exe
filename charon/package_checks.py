@@ -502,8 +502,13 @@ def _decoration_rank(
     product = found["product"] or ""
     if version > (10, 0) or (version == (10, 0) and build > facts.build):
         return None
-    if product and int(product, 0) != 1:  # 1 is a PC, 2 and 3 are servers
-        return None
+    if product:
+        try:
+            kind = int(product, 16 if product.lower().startswith("0x") else 10)
+        except ValueError:
+            return None
+        if kind != 1:  # 1 is a PC, 2 and 3 are servers
+            return None
     return (*version, build)
 
 

@@ -38,7 +38,7 @@ from datetime import date
 from typing import Callable
 from urllib.parse import quote
 
-from .fetch import POST_ADDRESS
+from .fetch import CATALOG_SITE, POST_ADDRESS
 from .model import (
     GROUP_MAKER,
     NO_DRIVER_INSTALLED,
@@ -54,7 +54,6 @@ from .winsys import WindowsFacts
 
 log = logging.getLogger("charon.ms_catalog")
 
-SITE = "https://www.catalog.update.microsoft.com/"
 _PAGE_SIZE = 25
 #: Entries looked at closely per hardware id, newest first.
 _DETAIL_LIMIT = 4
@@ -270,7 +269,7 @@ class Catalog:
             return self._answers[slot]
 
     def search(self, words: str) -> CatalogPage:
-        address = f"{SITE}Search.aspx?q={quote(words, safe='')}"
+        address = f"{CATALOG_SITE}Search.aspx?q={quote(words, safe='')}"
         return self._ask(
             "search",
             words,
@@ -307,7 +306,7 @@ class Catalog:
 
 
 def details_address(update_id: str) -> str:
-    return f"{SITE}ScopedViewInline.aspx?updateid={quote(update_id, safe='')}"
+    return f"{CATALOG_SITE}ScopedViewInline.aspx?updateid={quote(update_id, safe='')}"
 
 
 # ----------------------------------------------------------------------

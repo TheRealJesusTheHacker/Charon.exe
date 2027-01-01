@@ -110,7 +110,12 @@ def test_report_to_dict_is_json_serializable():
         "updates_available": 1,
         "up_to_date": 0,
         "unknown": 1,
+        # 1.1.0 says why a driver is unknown, and the sentence with it.
+        "nothing_offered": 0,
+        "not_checked": 1,
         "unsigned": 1,
+        "text": "2 drivers checked: 1 with updates available, 0 up to date, "
+        "1 not checked.",
     }
     first = data["devices"][0]
     assert first["status"] == "update_available"

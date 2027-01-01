@@ -524,7 +524,9 @@ def test_cli_download_end_to_end(
     assert searcher.criteria_seen == [WUA_SEARCH_CRITERIA, WUA_SEARCH_CRITERIA]
     assert searcher.keep_objects_seen == [False, True]
     assert session.downloader_constructed == 1
-    assert len(session.download_calls[0]) == 4
+    # Four devices, three packages: two of them share one update, and
+    # since 1.1.0 the same package is fetched once.
+    assert len(session.download_calls[0]) == 3
 
     saved = load_ledger(ledger)
     assert len(saved["runs"]) == 1

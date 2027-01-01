@@ -13,10 +13,9 @@ Lookups only. A source that fails never stops the other one.
 from __future__ import annotations
 
 import logging
+import queue
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -235,16 +234,39 @@ def _ask_catalog(
         health.note(True)
         return offer
 
-    pool = ThreadPoolExecutor(_AT_ONCE, thread_name_prefix="catalog")
-    jobs: dict[Future, int] = {pool.submit(ask, i): i for i in to_ask}
-    done = 0
-    try:
-        # A few seconds of grace: a request on its way may still land.
-        for job in as_completed(jobs, timeout=seconds_left + 5):
-            i = jobs[job]
+    waiting: queue.SimpleQueue = queue.SimpleQueue()
+    answered: queue.SimpleQueue = queue.SimpleQueue()
+    for i in to_ask:
+        waiting.put(i)
+
+    def work() -> None:
+        while True:
             try:
-                offer = job.result()
+                i = waiting.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                answered.put((i, True, ask(i)))
             except (FetchError, ValueError, TimeoutError):
+                answered.put((i, False, None))
+            except Exception:  # a thread's error is seen by nobody
+                log.exception("catalog lookup broke")
+                answered.put((i, False, None))
+
+    # Daemon threads: a lookup that hangs must not keep Charon open.
+    for number in range(min(_AT_ONCE, len(to_ask))):
+        threading.Thread(
+            target=work, name=f"catalog-{number}", daemon=True
+        ).start()
+    done = 0
+    # A few seconds of grace: a request on its way may still land.
+    deadline = time.monotonic() + seconds_left + 5
+    try:
+        for _ in to_ask:
+            i, worked, offer = answered.get(
+                timeout=max(0.0, deadline - time.monotonic())
+            )
+            if not worked:
                 continue
             done += 1
             before = lookup.answers[i]
@@ -258,10 +280,8 @@ def _ask_catalog(
                 50 + 30 * done // len(to_ask),
                 "",
             )
-    except FuturesTimeout:
-        pass
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+    except queue.Empty:
+        log.warning("catalog: the time ran out")
 
     complete = done == len(to_ask)
     if complete:

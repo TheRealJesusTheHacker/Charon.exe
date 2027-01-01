@@ -17,11 +17,23 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from charon import fetch  # noqa: E402
 from charon.model import version_from_title  # noqa: E402
 from charon.platform_inventory import InventoryUnavailable  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 BS = chr(92)  # one backslash, for building Windows-style IDs safely
+
+
+@pytest.fixture(autouse=True)
+def no_internet(monkeypatch):
+    """No test reaches a real server. Without this a scan test asks
+    NVIDIA and the catalog, and a download test fetches real drivers."""
+
+    def refuse():
+        raise fetch.FetchError("offline", detail="tests have no internet")
+
+    monkeypatch.setattr(fetch, "_default_transport", refuse)
 
 
 def load_fixture(name: str) -> str:

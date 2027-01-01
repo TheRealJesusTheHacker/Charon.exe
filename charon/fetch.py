@@ -41,8 +41,11 @@ ALLOWED_HOSTS = (
     ".download.nvidia.com",
 )
 
+#: The Microsoft Update Catalog.
+CATALOG_SITE = "https://www.catalog.update.microsoft.com/"
+
 #: The one address a form may be sent to.
-POST_ADDRESS = "https://www.catalog.update.microsoft.com/DownloadDialog.aspx"
+POST_ADDRESS = CATALOG_SITE + "DownloadDialog.aspx"
 
 USER_AGENT = f"Charon/{__version__} (Windows driver updater)"
 

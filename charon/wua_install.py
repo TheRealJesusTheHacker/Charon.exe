@@ -80,6 +80,9 @@ class InstallOutcome:
     hresult: int | None = None  # raw WUA error, when present
     reboot_required: bool = False  # reported, NEVER acted on here
     detail: str = ""
+    # The installer did not end in time and was left alone, so its files
+    # must stay where they are.
+    still_running: bool = False
 
 
 class UpdateInstaller(Protocol):

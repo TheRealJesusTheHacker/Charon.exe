@@ -76,11 +76,20 @@ class PreparedPackage:
     folder: Path
     run: Callable[[], InstallOutcome]
 
+    _in_use: bool = False
+
     def install(self, emit=None) -> InstallOutcome:
         # Neither installer reports progress.
-        return self.run()
+        outcome = self.run()
+        self._in_use = outcome.still_running
+        return outcome
 
     def close(self) -> None:
+        if self._in_use:
+            # Taking the files from a running installer could leave the
+            # device with half a driver.
+            log.warning("an installer still uses %s", self.folder)
+            return
         checks.remove_private_folder(self.folder)
 
 
@@ -250,7 +259,7 @@ class PackageSeam:
                 self._facts,
             )
             return PreparedPackage(folder, lambda: install_inf(inf))
-        except (FetchError, OSError) as exc:
+        except (FetchError, OSError, ValueError) as exc:
             checks.remove_private_folder(folder)
             raise PackageRefused(
                 getattr(

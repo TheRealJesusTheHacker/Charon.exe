@@ -35,7 +35,12 @@ file, in the open — never as a quiet edit elsewhere:
   no window) and opened the internet through one door, ``fetch.py``
   (HTTPS only, fixed hosts). ``com_scope.py`` owns COM per thread,
   ``elevation.py`` asks Windows for administrator rights and nothing
-  else, ``applog.py`` writes the log file.
+  else, ``applog.py`` writes the log file. Drivers now also come from
+  NVIDIA and the Microsoft Update Catalog (owner's order, 2026-12-31):
+  ``nvidia.py``, ``ms_catalog.py`` and ``sources.py`` only look things
+  up, ``package_checks.py`` proves a package, and ``package_install.py``
+  is the one seam that hands it to Windows, called by ``apply.py``
+  through ``maker_packages.py`` behind the toll gate.
 
 What never changes: each capability exists in exactly one seam
 module, and nothing is installed except behind the toll gate.
@@ -67,10 +72,16 @@ EXPECTED_MODULES = {
     "gui.py",
     "hud.py",
     "inventory.py",
+    "maker_packages.py",
     "manifest.py",
     "matching.py",
     "model.py",
+    "ms_catalog.py",
+    "nvidia.py",
+    "package_checks.py",
+    "package_install.py",
     "platform_inventory.py",
+    "sources.py",
     "theme.py",
     "titlebar.py",
     "toll.py",
@@ -82,11 +93,9 @@ EXPECTED_MODULES = {
 
 # Capability that has no home ANYWHERE in the package yet.
 FORBIDDEN_TOKENS = [
-    # Driver mutation via pnputil or anything else.
-    "add-driver",
+    # Taking a driver away.
     "delete-driver",
     "remove-driver",
-    "/install",
     # WUA's asynchronous install entry point — Charon's crossing is
     # synchronous, one update at a time, through the one seam.
     "BeginInstall",
@@ -132,6 +141,8 @@ CONFINED_TOKENS = {
         "CreateUpdateInstaller",
         ".Install(",
     ],
+    # 1.1.0: makers' packages are installed in one seam only.
+    "package_install.py": ["add-driver", "/install", "Display.Driver"],
     # The one door to the internet.
     "fetch.py": ["WinHttp", "winhttp", "https://www.catalog"],
     # The one place that starts programs, and finds them.
@@ -143,7 +154,13 @@ CONFINED_TOKENS = {
 }
 
 # Modules that may ask winsys to start a program.
-COMMAND_SEAMS = {"platform_inventory.py", "toll.py", "winsys.py"}
+COMMAND_SEAMS = {
+    "package_checks.py",  # expand.exe, to unpack
+    "package_install.py",
+    "platform_inventory.py",
+    "toll.py",
+    "winsys.py",
+}
 
 # Libraries that could open a second door to the internet.
 NETWORK_LIBRARIES = (
@@ -421,7 +438,9 @@ def test_behavioral_download_run_issues_exactly_the_pinned_sequence(
     assert searcher.keep_objects_seen == [False, True]
     assert session.downloader_constructed == 1
     assert len(session.download_calls) == 1
-    assert len(session.download_calls[0]) == 4
+    # Four devices, three packages: two of them share one update, and
+    # since 1.1.0 the same package is fetched once.
+    assert len(session.download_calls[0]) == 3
     assert all(r.status == "succeeded" for r in results)
 
 

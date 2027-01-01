@@ -53,6 +53,7 @@ def _run(args: list[str], seconds: int) -> int | InstallOutcome:
                 "the device without a driver. Give it time, then restart "
                 "the PC and scan again."
             ),
+            still_running=True,
         )
     except OSError as exc:
         log.warning("installer did not start: %s", exc)
