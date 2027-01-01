@@ -95,7 +95,8 @@ def test_a_broken_lookup_does_not_hang_the_scan(monkeypatch):
 
 def test_a_maker_charon_cannot_ask_is_named():
     note = support_note(device(provider="Advanced Micro Devices, Inc."))
-    assert "AMD" in note and "https://www.amd.com/" in note
+    assert "AMD" in note
+    assert note.rpartition(" ")[2].startswith("https://www.amd.com/")
     assert support_note(device(provider="Microsoft")) == ""
     assert sources._SUPPORT_PAGES["intel"][1].startswith("https://www.intel.com/")
 
