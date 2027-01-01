@@ -4,7 +4,7 @@ Every test drives ``charon.wua_install`` through the fake COM
 session: no Windows, no real installs. The load-bearing cases:
 
 - one update per install call — never a bulk blast;
-- verdicts map honestly (including success-claimed-but-not-installed);
+- verdicts map honestly;
 - a restart requirement is reported, never acted on;
 - machinery that can't be built is a designed refusal, while a
   failure mid-install is that update's own verdict.
@@ -30,7 +30,7 @@ def _update(title="Driver A", **kwargs):
     return FakeComUpdate(title=title, version="2.0", **kwargs)
 
 
-def test_install_one_success_marks_update_installed():
+def test_install_one_success():
     session = FakeComSession()
     installer = ComUpdateInstaller(session, collection_factory=session.make_collection)
     update = _update()
@@ -39,7 +39,6 @@ def test_install_one_success_marks_update_installed():
     assert outcome.status == RESULT_SUCCEEDED
     assert outcome.result_code == 2
     assert outcome.reboot_required is False
-    assert update.IsInstalled is True
     # Exactly one call, exactly one update in it.
     assert session.install_calls == [[update]]
     assert session.installer_constructed == 1
@@ -72,13 +71,15 @@ def test_reboot_required_is_reported_not_acted_on():
     # would have raised AssertionError on any unexpected access.
 
 
-def test_success_claimed_but_not_installed_counts_as_failed():
-    session = FakeComSession(claims_success_not_installed={"Driver A"})
-    update = _update()
+def test_the_installed_flag_of_the_search_decides_nothing():
+    """IsInstalled holds what the search saw, so after every install of
+    a new driver it still says no. Counting that as a failure would
+    fail each of them; the device check afterwards asks again."""
+    session = FakeComSession()
+    update = _update(is_installed=False)
     outcome = ComUpdateInstaller(session, collection_factory=session.make_collection).install_one(update)
-    assert outcome.status == RESULT_FAILED
-    assert "not installed" in outcome.detail
     assert update.IsInstalled is False
+    assert outcome.status == RESULT_SUCCEEDED
 
 
 def test_mid_install_failure_is_the_updates_own_verdict():

@@ -1,23 +1,30 @@
 """CHARON.EXE — matching: installed drivers ↔ offered updates.
 
-Pure logic. For every installed driver, find the best update Windows
-Update offers for it and classify honestly:
+Pure logic. For every installed driver, find the best update that is
+offered for it and classify honestly:
 
 - ``update_available`` — a newer driver is offered.
 - ``up_to_date`` — what's installed is at least as new as what's offered.
-- ``unknown`` — Windows Update reported nothing for this device.
-  Charon never guesses an outdated verdict it cannot back up.
+- ``unknown`` — nothing is offered, or the offer cannot be compared.
+  ``checked_by`` says who was really asked, so "asked, nothing newer
+  offered" and "nobody answered" stay two different things.
 
 Matching prefers hardware IDs (they identify the actual device).
-Falling back to the device-model name is allowed but is labeled with a
-lower confidence. Version comparison is preferred over dates: driver
-dates lie (vendors post-date releases), so a difference visible only
-in dates is reported at low confidence, with the caveat in the notes.
+Falling back to the device-model name is allowed only when one side
+names no ID, and is labeled with a lower confidence. Version
+comparison is preferred over dates: driver dates lie (vendors
+post-date releases), so a difference visible only in dates is
+reported at low confidence, with the caveat in the notes.
+
+Windows Update's answers are matched first. :func:`add_maker_answer`
+then weighs in what the maker's own source said about the same device,
+so each device ends with one offer.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from .model import (
     BASIS_DATE,
@@ -28,15 +35,21 @@ from .model import (
     CONFIDENCE_LOW,
     CONFIDENCE_MEDIUM,
     CONFIDENCE_NONE,
-    DeviceReport,
-    InstalledDriver,
+    NO_DRIVER_INSTALLED,
+    SOURCE_LABELS,
+    SOURCE_NVIDIA,
     STATUS_UNKNOWN,
     STATUS_UP_TO_DATE,
     STATUS_UPDATE_AVAILABLE,
+    DeviceReport,
+    InstalledDriver,
+    MakerAnswer,
     UpdateCandidate,
     compare_versions,
     format_date,
+    group_for,
     normalize_hardware_id,
+    nvidia_version,
     parse_version,
 )
 
@@ -60,34 +73,36 @@ def _models_match(device_name: str, update_model: str) -> bool:
     return f" {a} " in f" {b} " or f" {b} " in f" {a} "
 
 
-def _hwid_pair_matches(a: str, b: str) -> bool:
-    """One hardware-ID pair, compared the way Plug and Play ranks.
+def _hwid_matches(device_id: str, update_id: str) -> bool:
+    """Does this device answer to the ID an update names?
 
     A device's hardware IDs run most-specific first
     (``PCI\\VEN_8086&DEV_34F0&SUBSYS_00748086``) down to the bare
-    form (``PCI\\VEN_8086&DEV_34F0``); the single DriverHardwareID
-    Windows Update reports is commonly the less-specific form.
-    Exact-string equality therefore misses real matches whenever
-    the device query reported only the specific form. Two IDs
-    match when they are equal, or when the longer one extends
-    the shorter at a ``&`` field boundary — the specificity
-    gradient only ever drops whole trailing fields. A bare
-    prefix is NOT a match: DEV_34F0 must never claim DEV_34F00.
+    form (``PCI\\VEN_8086&DEV_34F0``), and an update often names the
+    bare one. So the IDs match when they are equal, or when the
+    device's extends the update's at a ``&`` field boundary. Never
+    the other way round: an update for one board's SUBSYS is not an
+    update for every board with the same chip. A bare prefix is no
+    match either: DEV_34F0 must never claim DEV_34F00.
     """
-    a, b = normalize_hardware_id(a), normalize_hardware_id(b)
-    if not a or not b:
+    device_id = normalize_hardware_id(device_id)
+    update_id = normalize_hardware_id(update_id)
+    if not device_id or not update_id:
         return False
-    if a == b:
+    return device_id == update_id or device_id.startswith(update_id + "&")
+
+
+def _hwids_match(driver: InstalledDriver, update: UpdateCandidate) -> bool:
+    if any(
+        _hwid_matches(d, u)
+        for d in driver.hardware_ids
+        for u in update.hardware_ids
+    ):
         return True
-    longer, shorter = (a, b) if len(a) > len(b) else (b, a)
-    return longer.startswith(shorter + "&")
-
-
-def _hwids_match(
-    device_ids: tuple[str, ...], update_ids: tuple[str, ...]
-) -> bool:
-    return any(
-        _hwid_pair_matches(d, u) for d in device_ids for u in update_ids
+    # Compatible IDs name a whole family, so only the exact one counts.
+    return bool(
+        set(driver.compatible_ids)
+        & {normalize_hardware_id(u) for u in update.hardware_ids}
     )
 
 
@@ -97,8 +112,12 @@ def _candidacy(driver: InstalledDriver, update: UpdateCandidate) -> str | None:
     Shared by matching and by the offer accounting, so the two
     can never drift into disagreeing about what "matched" means.
     """
-    if _hwids_match(driver.hardware_ids, update.hardware_ids):
+    if _hwids_match(driver, update):
         return BASIS_HARDWARE_ID
+    if driver.hardware_ids and update.hardware_ids:
+        # Both say exactly what they are, and they disagree. Many
+        # devices share a name; the name must not overrule that.
+        return None
     if _models_match(driver.device_name, update.driver_model):
         return BASIS_MODEL
     return None
@@ -120,54 +139,62 @@ def _classify(
     basis: str,
     confidence: str,
 ) -> DeviceReport:
-    cmp = compare_versions(update.version, driver.version)
+    source = update.source_label
+    # In the numbering the offer uses.
+    installed = update.installed_as or driver.version
+    cmp = compare_versions(update.version, installed)
     notes: list[str] = []
     if basis == BASIS_HARDWARE_ID:
         notes.append("Matched to this exact device by its hardware ID.")
     elif basis == BASIS_MODEL:
         notes.append(
-            "Matched by device name only — Windows Update did not tie "
+            f"Matched by device name only — {source} did not tie "
             "this update to the device's hardware ID."
+        )
+
+    def verdict(status: str, explanation: str, **changes) -> DeviceReport:
+        fields = {"confidence": confidence, "basis": basis, **changes}
+        return DeviceReport(
+            driver=driver,
+            status=status,
+            update=update,
+            explanation=explanation,
+            notes=tuple(notes),
+            group=group_for(driver),
+            **fields,
+        )
+
+    if driver.problem_code == NO_DRIVER_INSTALLED:
+        return verdict(
+            STATUS_UPDATE_AVAILABLE,
+            f"Your {driver.device_name} has no driver, so it can't "
+            f"work. {source} offers version "
+            f"{update.version or 'unknown'} from "
+            f"{format_date(update.driver_date)} for it.",
         )
 
     if cmp is not None:
         if cmp > 0:
-            explanation = (
+            return verdict(
+                STATUS_UPDATE_AVAILABLE,
                 f"Your {driver.device_name} driver is version "
-                f"{driver.version or 'unknown'} from "
+                f"{installed or 'unknown'} from "
                 f"{format_date(driver.driver_date)}. A newer one — "
                 f"version {update.version} from "
                 f"{format_date(update.driver_date)} — is available "
-                f"from Windows Update."
-            )
-            return DeviceReport(
-                driver=driver,
-                status=STATUS_UPDATE_AVAILABLE,
-                update=update,
-                confidence=confidence,
-                basis=basis,
-                explanation=explanation,
-                notes=tuple(notes),
+                f"from {source}.",
             )
         if cmp < 0:
             notes.append(
-                "The installed driver is newer than the one Windows "
-                "Update offers — this happens when a driver was "
+                f"The installed driver is newer than the one {source} "
+                "offers — this happens when a driver was "
                 "installed directly from the manufacturer."
             )
-        explanation = (
+        return verdict(
+            STATUS_UP_TO_DATE,
             f"Your {driver.device_name} driver (version "
-            f"{driver.version or 'unknown'}) is the newest one "
-            f"Windows Update offers for this device."
-        )
-        return DeviceReport(
-            driver=driver,
-            status=STATUS_UP_TO_DATE,
-            update=update,
-            confidence=confidence,
-            basis=basis,
-            explanation=explanation,
-            notes=tuple(notes),
+            f"{installed or 'unknown'}) is the newest one "
+            f"{source} offers for this device.",
         )
 
     # Versions could not be compared — fall back to dates, cautiously.
@@ -179,132 +206,140 @@ def _classify(
                 "misleading — vendors sometimes date a release later "
                 "than it is — so treat this one as a maybe."
             )
-            explanation = (
+            return verdict(
+                STATUS_UPDATE_AVAILABLE,
                 f"Your {driver.device_name} driver is dated "
-                f"{format_date(driver.driver_date)}, and Windows "
-                f"Update offers one dated "
+                f"{format_date(driver.driver_date)}, and {source} "
+                f"offers one dated "
                 f"{format_date(update.driver_date)}. The version "
                 f"numbers could not be compared, so this is based on "
-                f"dates alone."
-            )
-            return DeviceReport(
-                driver=driver,
-                status=STATUS_UPDATE_AVAILABLE,
-                update=update,
+                f"dates alone.",
                 confidence=CONFIDENCE_LOW,
                 basis=BASIS_DATE,
-                explanation=explanation,
-                notes=tuple(notes),
             )
         if update.driver_date == driver.driver_date:
             # A tie is no evidence at all: the versions could not
             # be compared and the dates are identical, yet Windows
             # Update only offers drivers it judges not installed.
             # Calling this "up to date" would be a guess wearing a
-            # verdict's clothes (bug hunt 2026-11-25) — it goes to
-            # the human-look pile below instead.
+            # verdict's clothes — it goes to the human-look pile.
             notes.append(
                 "The version numbers could not be compared and the "
                 "driver dates are identical, so there is no evidence "
                 "either way — but Windows Update does not offer "
                 "drivers it believes are already installed."
             )
-            explanation = (
-                f"Windows Update offers a driver for your "
+            return verdict(
+                STATUS_UNKNOWN,
+                f"{source} offers a driver for your "
                 f"{driver.device_name}, but Charon couldn't compare "
                 f"it with the installed one — the versions would "
                 f"not parse and both are dated "
                 f"{format_date(driver.driver_date)} — so this one "
-                f"needs a human look before anyone acts on it."
-            )
-            return DeviceReport(
-                driver=driver,
-                status=STATUS_UNKNOWN,
-                update=update,
+                f"needs a human look before anyone acts on it.",
                 confidence=CONFIDENCE_LOW,
                 basis=BASIS_DATE,
-                explanation=explanation,
-                notes=tuple(notes),
             )
-        explanation = (
+        return verdict(
+            STATUS_UP_TO_DATE,
             f"Your {driver.device_name} driver (dated "
             f"{format_date(driver.driver_date)}) is at least as new "
-            f"as the one Windows Update offers."
-        )
-        return DeviceReport(
-            driver=driver,
-            status=STATUS_UP_TO_DATE,
-            update=update,
+            f"as the one {source} offers.",
             confidence=CONFIDENCE_LOW,
             basis=BASIS_DATE,
-            explanation=explanation,
-            notes=tuple(notes),
         )
 
     # An update exists for this device but nothing can be compared.
     notes.append(
-        "Windows Update offers a driver for this device, but neither "
+        f"{source} offers a driver for this device, but neither "
         "its version nor its date could be compared with the "
         "installed one."
     )
-    explanation = (
-        f"Windows Update offers a driver for your "
+    return verdict(
+        STATUS_UNKNOWN,
+        f"{source} offers a driver for your "
         f"{driver.device_name}, but Charon couldn't compare it with "
         f"the installed version {driver.version or 'unknown'}, so "
-        f"this one needs a human look before anyone acts on it."
-    )
-    return DeviceReport(
-        driver=driver,
-        status=STATUS_UNKNOWN,
-        update=update,
+        f"this one needs a human look before anyone acts on it.",
         confidence=CONFIDENCE_LOW,
-        basis=basis,
-        explanation=explanation,
-        notes=tuple(notes),
     )
 
 
-def _unknown(driver: InstalledDriver) -> DeviceReport:
-    explanation = (
-        f"Windows Update didn't report any driver for your "
-        f"{driver.device_name}, so Charon can't tell whether it's "
-        f"outdated. An old driver with no successor on Windows Update "
-        f"is a fact, not a failure — and Charon never guesses."
+def _labels(sources: tuple[str, ...]) -> str:
+    names = [SOURCE_LABELS.get(s, s) for s in sources]
+    if len(names) < 2:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _nothing_explanation(
+    driver: InstalledDriver, checked_by: tuple[str, ...]
+) -> str:
+    """What "no offer" means for this device, in plain words."""
+    if not checked_by:
+        return (
+            f"Nobody answered when Charon asked about your "
+            f"{driver.device_name}, so it can't tell whether a newer "
+            f"driver exists — and Charon never guesses."
+        )
+    return (
+        f"Charon asked {_labels(checked_by)} about your "
+        f"{driver.device_name}, and nothing newer is offered there. "
+        f"That is not proof that no newer driver exists — Charon "
+        f"never guesses."
     )
+
+
+def _unknown(
+    driver: InstalledDriver, checked_by: tuple[str, ...]
+) -> DeviceReport:
     return DeviceReport(
         driver=driver,
         status=STATUS_UNKNOWN,
         update=None,
         confidence=CONFIDENCE_NONE,
         basis=BASIS_NONE,
-        explanation=explanation,
+        explanation=_nothing_explanation(driver, checked_by),
+        group=group_for(driver),
+        checked_by=checked_by,
     )
 
 
 def match_device(
-    driver: InstalledDriver, updates: list[UpdateCandidate]
+    driver: InstalledDriver,
+    updates: list[UpdateCandidate],
+    checked_by: tuple[str, ...] = (),
 ) -> DeviceReport:
-    """Classify one installed driver against all offered updates."""
+    """Classify one installed driver against all offered updates.
+
+    ``checked_by`` names the sources that answered for this device.
+    """
     by_hwid = [
         u for u in updates if _candidacy(driver, u) == BASIS_HARDWARE_ID
     ]
-    if by_hwid:
-        return _classify(driver, _best(by_hwid), BASIS_HARDWARE_ID, CONFIDENCE_HIGH)
-
     by_model = [
         u for u in updates if _candidacy(driver, u) == BASIS_MODEL
     ]
-    if by_model:
-        return _classify(driver, _best(by_model), BASIS_MODEL, CONFIDENCE_MEDIUM)
-
-    return _unknown(driver)
+    if by_hwid:
+        report = _classify(
+            driver, _best(by_hwid), BASIS_HARDWARE_ID, CONFIDENCE_HIGH
+        )
+    elif by_model:
+        report = _classify(
+            driver, _best(by_model), BASIS_MODEL, CONFIDENCE_MEDIUM
+        )
+    else:
+        return _unknown(driver, checked_by)
+    return replace(report, checked_by=checked_by)
 
 
 def match_devices(
-    drivers: list[InstalledDriver], updates: list[UpdateCandidate]
+    drivers: list[InstalledDriver],
+    updates: list[UpdateCandidate],
+    checked_by: tuple[str, ...] = (),
 ) -> list[DeviceReport]:
     """Classify every installed driver. Order follows the manifest."""
-    return [match_device(d, updates) for d in drivers]
+    return [match_device(d, updates, checked_by) for d in drivers]
 
 
 def find_unmatched_updates(
@@ -313,15 +348,67 @@ def find_unmatched_updates(
     """The offered updates no inventoried device could claim.
 
     Every update Windows Update offers must be accounted for in
-    the report: named on a device, or listed here. Before the
-    2026-11-25 bug hunt these were silently discarded — an
-    update for a device the inventory never saw (an unsigned
-    driver, a device the query skipped) simply ceased to exist,
-    and the scan could still read "all good". Order follows the
-    offer list.
+    the report: named on a device, or listed here. Order follows
+    the offer list.
     """
     return [
         u
         for u in updates
         if all(_candidacy(d, u) is None for d in drivers)
     ]
+
+
+# ----------------------------------------------------------------------
+# One device, several sources
+# ----------------------------------------------------------------------
+
+
+def _at_least_as_new(ours: UpdateCandidate, makers: UpdateCandidate) -> bool:
+    """Is Windows Update's offer as new as the maker's?"""
+    version = ours.version
+    if makers.source == SOURCE_NVIDIA:
+        version = nvidia_version(version)
+    order = compare_versions(version, makers.version)
+    if order is not None:
+        return order >= 0
+    if ours.driver_date and makers.driver_date:
+        return ours.driver_date >= makers.driver_date
+    # Nothing to compare: prefer the offer Windows itself checked
+    # against this PC.
+    return True
+
+
+def add_maker_answer(device: DeviceReport, answer: MakerAnswer) -> DeviceReport:
+    """Weigh the maker's own source into one device's verdict.
+
+    Windows Update's offer stays when it is at least as new as the
+    maker's; otherwise the maker's own is shown. One offer, never two.
+    """
+    driver = device.driver
+    checked_by = device.checked_by + tuple(
+        s for s in answer.checked_by if s not in device.checked_by
+    )
+    offer = answer.candidate
+    if offer is not None:
+        theirs = _classify(driver, offer, BASIS_HARDWARE_ID, CONFIDENCE_HIGH)
+        windows_offers_newer = (
+            device.status == STATUS_UPDATE_AVAILABLE
+            and device.update is not None
+        )
+        if not windows_offers_newer or (
+            theirs.status == STATUS_UPDATE_AVAILABLE
+            and not _at_least_as_new(device.update, offer)
+        ):
+            return replace(
+                theirs,
+                checked_by=checked_by,
+                notes=theirs.notes + answer.notes,
+            )
+    changed = replace(
+        device, checked_by=checked_by, notes=device.notes + answer.notes
+    )
+    if device.update is None:
+        changed = replace(
+            changed, explanation=_nothing_explanation(driver, checked_by)
+        )
+    return changed

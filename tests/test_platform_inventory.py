@@ -10,6 +10,7 @@ from charon.platform_inventory import (
     parse_cim_json,
     parse_pnputil_output,
 )
+from charon.winsys import powershell_path, system32
 from conftest import RecordingRunner
 
 
@@ -60,8 +61,11 @@ def test_collect_inventory_uses_exact_pinned_commands(cim_text, pnputil_text):
     # pinned read-only invocations.
     assert len(runner.calls) == 2
     ps_call, pnp_call = runner.calls
-    assert pnp_call == PNPUTIL_ENUM_ARGS == ["pnputil", "/enum-drivers"]
-    assert ps_call[0] == "powershell"
+    # Full paths: a bare name could start a planted program with
+    # administrator rights.
+    assert pnp_call == PNPUTIL_ENUM_ARGS
+    assert pnp_call == [system32("pnputil.exe"), "/enum-drivers"]
+    assert ps_call[0] == powershell_path()
     assert ps_call[1:4] == ["-NoProfile", "-NonInteractive", "-Command"]
     assert ps_call[4] == CIM_QUERY_SCRIPT
     assert "Get-CimInstance Win32_PnPSignedDriver" in CIM_QUERY_SCRIPT

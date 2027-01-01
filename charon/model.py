@@ -36,6 +36,9 @@ SOURCE_LABELS = {
 GROUP_MAKER = "maker"
 GROUP_WINDOWS = "windows"
 
+#: Device Manager's code for a device that has no driver at all.
+NO_DRIVER_INSTALLED = 28
+
 # How sure Charon is about a match / classification.
 CONFIDENCE_HIGH = "high"
 CONFIDENCE_MEDIUM = "medium"
@@ -98,6 +101,16 @@ class UpdateCandidate:
     # maker counts differently from Windows ("582.66" for
     # 32.0.15.8266); empty when both count the same.
     installed_as: str = ""
+
+
+@dataclass(frozen=True)
+class MakerAnswer:
+    """What the maker's own sources said about one device."""
+
+    candidate: UpdateCandidate | None = None
+    # Ids of the sources that really answered for this device.
+    checked_by: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -269,7 +282,7 @@ class ScanReport:
         for raw in _list_or_empty(data.get("devices")):
             if not isinstance(raw, dict):
                 continue
-            devices.append(_device_from_dict(raw))
+            devices.append(device_from_dict(raw))
         unmatched = [
             _update_from_dict(raw)
             for raw in _list_or_empty(data.get("unmatched_updates"))
@@ -317,6 +330,9 @@ class ScanReport:
                 "up_to_date": self.up_to_date,
                 "unknown": self.unknown,
                 "unsigned": self.unsigned,
+                "nothing_offered": self.nothing_offered,
+                "not_checked": self.not_checked,
+                "text": self.summary_line(),
             },
             "devices": [_device_to_dict(d) for d in self.devices],
             "unmatched_updates": [
@@ -446,7 +462,7 @@ def _update_from_dict(data: dict) -> UpdateCandidate:
     )
 
 
-def _device_from_dict(data: dict) -> DeviceReport:
+def device_from_dict(data: dict) -> DeviceReport:
     if not isinstance(data, dict):
         data = {}
     update_raw = data.get("update")
@@ -467,6 +483,19 @@ def _device_from_dict(data: dict) -> DeviceReport:
             str(s) for s in _list_or_empty(data.get("checked_by"))
         ),
     )
+
+
+def status_words(device: DeviceReport) -> str:
+    """One device's verdict in a few plain words, for lists."""
+    if device.status == STATUS_UPDATE_AVAILABLE:
+        return "update available"
+    if device.status == STATUS_UP_TO_DATE:
+        return "up to date"
+    if device.nothing_offered:
+        return "nothing newer offered"
+    if device.not_checked:
+        return "not checked"
+    return "look at this yourself"
 
 
 def group_for(driver: InstalledDriver) -> str:
@@ -525,6 +554,18 @@ def compare_versions(a: str | None, b: str | None) -> int | None:
     if pa > pb:
         return 1
     return 0
+
+
+def nvidia_version(windows_version: str | None) -> str:
+    """NVIDIA's own number for a Windows driver version: the last five
+    digits, so 32.0.15.8266 is 582.66. "" when it has no such number."""
+    parts = re.fullmatch(
+        r"\d+\.\d+\.(\d+)\.(\d{1,4})", (windows_version or "").strip()
+    )
+    if not parts:
+        return ""
+    digits = parts.group(1) + parts.group(2).zfill(4)
+    return f"{digits[-5:-2]}.{digits[-2:]}" if len(digits) >= 5 else ""
 
 
 # Microsoft puts the version at the end of a driver's title, either

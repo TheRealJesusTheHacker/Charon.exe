@@ -31,15 +31,22 @@ file, in the open — never as a quiet edit elsewhere:
   writes the one file the owner asked for, atomically, the same
   honesty discipline as the ledger writer.
 
-What never changes: driver mutation and update installation have
-NO home in this package until their own phase arrives, and each
-phase's capability may exist in exactly one seam module.
+- **1.1.0** moved starting programs into ``winsys.py`` (full paths,
+  no window) and opened the internet through one door, ``fetch.py``
+  (HTTPS only, fixed hosts). ``com_scope.py`` owns COM per thread,
+  ``elevation.py`` asks Windows for administrator rights and nothing
+  else, ``applog.py`` writes the log file.
+
+What never changes: each capability exists in exactly one seam
+module, and nothing is installed except behind the toll gate.
 """
 
+import re
 from pathlib import Path
 
 import pytest
 
+from charon import fetch
 from charon.platform_inventory import CIM_QUERY_SCRIPT
 from conftest import RecordingRunner
 
@@ -50,9 +57,13 @@ PACKAGE = Path(__file__).resolve().parent.parent / "charon"
 EXPECTED_MODULES = {
     "__init__.py",
     "__main__.py",
+    "applog.py",
     "apply.py",
     "cli.py",
+    "com_scope.py",
     "download.py",
+    "elevation.py",
+    "fetch.py",
     "gui.py",
     "hud.py",
     "inventory.py",
@@ -61,7 +72,9 @@ EXPECTED_MODULES = {
     "model.py",
     "platform_inventory.py",
     "theme.py",
+    "titlebar.py",
     "toll.py",
+    "winsys.py",
     "wua.py",
     "wua_download.py",
     "wua_install.py",
@@ -119,10 +132,30 @@ CONFINED_TOKENS = {
         "CreateUpdateInstaller",
         ".Install(",
     ],
+    # The one door to the internet.
+    "fetch.py": ["WinHttp", "winhttp", "https://www.catalog"],
+    # The one place that starts programs, and finds them.
+    "winsys.py": ["subprocess", "Popen", "GetSystemWindowsDirectoryW"],
+    # COM is opened and closed in one place.
+    "com_scope.py": ["CoInitialize", "CoUninitialize"],
+    # Asking for administrator rights.
+    "elevation.py": ["ShellExecuteW", "runas"],
 }
 
-# Modules allowed to execute operating-system commands: the seams.
-COMMAND_SEAMS = {"platform_inventory.py", "toll.py"}
+# Modules that may ask winsys to start a program.
+COMMAND_SEAMS = {"platform_inventory.py", "toll.py", "winsys.py"}
+
+# Libraries that could open a second door to the internet.
+NETWORK_LIBRARIES = (
+    "urllib.request",
+    "http.client",
+    "import socket",
+    "ssl.",
+    "requests",
+    "ftplib",
+    "QtNetwork",
+    "http://",
+)
 
 
 def _sources() -> dict[str, str]:
@@ -181,28 +214,57 @@ def test_update_collection_confined_to_the_two_wua_batch_seams():
         )
 
 
-def test_subprocess_confined_to_seams():
-    # Only the seam modules may execute commands. Other modules may
+def test_commands_confined_to_seams():
+    # Only the seam modules may have commands run. Other modules may
     # NAME the data sources (identifiers like ``pnputil_entries``,
     # doc references to date formats) — what they may never contain
-    # is a command line: no subprocess use, and none of the quoted
-    # argv literals that would build one.
-    command_literals = ('"pnputil"', '"powershell"', '"/enum-drivers"', '"-Command"')
+    # is a command line: no call of the starters in winsys, and none
+    # of the quoted argv literals that would build one.
+    command_literals = (
+        "run_hidden(",
+        "run_installer(",
+        "powershell_args(",
+        '"pnputil',
+        '"powershell',
+        '"/enum-drivers"',
+        '"-Command"',
+    )
     for name, text in _sources().items():
         if name in COMMAND_SEAMS:
             continue
-        assert "subprocess" not in text, f"subprocess leaked into {name}"
         for literal in command_literals:
             assert literal not in text, (
                 f"command literal {literal} leaked into {name}"
             )
 
 
+def test_one_door_to_the_internet():
+    for name, text in _sources().items():
+        for library in NETWORK_LIBRARIES:
+            if library == "import socket" and name in ("cli.py", "toll.py"):
+                # The PC's own name, for the report and the record.
+                assert set(re.findall(r"socket\.(\w+)", text)) == {"gethostname"}
+                continue
+            if library == "http://" and name == "titlebar.py":
+                continue
+            assert library not in text, f"{library!r} found in charon/{name}"
+
+
+def test_only_official_hosts_are_reachable():
+    assert set(fetch.ALLOWED_HOSTS) == {
+        "www.catalog.update.microsoft.com",
+        ".download.windowsupdate.com",
+        "www.nvidia.com",
+        "gfwsl.geforce.com",
+        ".download.nvidia.com",
+    }
+
+
 def test_gui_modules_hold_no_capability():
     # Phase 5's window and instruments orchestrate the composed
     # pipeline — they never touch COM, never build a session,
     # never reach a seam directly.
-    for name in ("gui.py", "hud.py", "theme.py"):
+    for name in ("gui.py", "hud.py", "theme.py", "titlebar.py"):
         text = _sources()[name]
         assert "win32com" not in text, f"COM reached into {name}"
         assert "Dispatch(" not in text, f"a session is built in {name}"
@@ -236,6 +298,8 @@ def test_cim_script_has_no_mutating_cmdlets():
         "Invoke-",
         "Enable-",
         "Disable-",
+        "Out-File",
+        ">",
     ):
         assert verb not in CIM_QUERY_SCRIPT, f"{verb}* in the CIM query"
 

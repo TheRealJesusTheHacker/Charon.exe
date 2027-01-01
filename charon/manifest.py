@@ -48,10 +48,11 @@ from pathlib import Path
 
 from .download import default_ledger_path
 from .model import (
-    STATUS_UNKNOWN,
     STATUS_UPDATE_AVAILABLE,
     ScanReport,
+    device_from_dict,
     format_date,
+    status_words,
 )
 from .winsys import documents_folder
 
@@ -68,13 +69,6 @@ MANIFEST_FILENAME = "Charon-Passenger-Manifest.json"
 
 _FORMAT_JSON = "json"
 _FORMAT_TEXT = "text"
-
-_STATUS_LABEL = {
-    STATUS_UPDATE_AVAILABLE: "UPDATE AVAILABLE",
-    "up_to_date": "UP TO DATE",
-    STATUS_UNKNOWN: "NO WORD FROM WINDOWS UPDATE",
-}
-
 
 class ManifestExportError(Exception):
     """The manifest could not be written (designed failure).
@@ -236,9 +230,10 @@ class PassengerManifest:
     devices: list[dict] = field(default_factory=list)
     # Updates Windows Update offered that the scan could not tie
     # to a listed driver — carried on the manifest's face, in the
-    # scan report's own serialization, never dropped (bug hunt
-    # 2026-11-25).
+    # scan report's own serialization, never dropped.
     unmatched_updates: list[dict] = field(default_factory=list)
+    # Who was asked, and who answered.
+    source_status: list[dict] = field(default_factory=list)
     crossing: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
@@ -249,6 +244,7 @@ class PassengerManifest:
             "scan_generated_at": _iso(self.scan_generated_at),
             "computer": self.computer,
             "sources": list(self.sources),
+            "source_status": list(self.source_status),
             "warnings": list(self.warnings),
             "complete": self.complete,
             "summary": dict(self.summary),
@@ -289,6 +285,7 @@ def build_manifest(
         summary=report_data["summary"],
         devices=report_data["devices"],
         unmatched_updates=report_data["unmatched_updates"],
+        source_status=report_data["source_status"],
         crossing=_crossing_from_ledger(ledger, crossing_complete),
     )
 
@@ -327,12 +324,10 @@ def render_manifest_text(manifest: PassengerManifest) -> str:
         for warning in manifest.warnings:
             lines.append(f"  - {warning}")
         lines.append("")
-    lines.append(
-        f"{summary['total']} drivers checked: "
-        f"{summary['updates_available']} with updates available, "
-        f"{summary['up_to_date']} up to date, "
-        f"{summary['unknown']} Windows Update had no word on."
-    )
+    lines.append(summary["text"])
+    for source in data["source_status"]:
+        answer = "answered" if source["answered"] else "no complete answer"
+        lines.append(f"  {source['label']}: {answer}. {source['message']}")
     if summary["unsigned"]:
         lines.append(
             f"{summary['unsigned']} driver"
@@ -343,7 +338,7 @@ def render_manifest_text(manifest: PassengerManifest) -> str:
     lines.append("The drivers:")
     for row in data["devices"]:
         driver = row["driver"]
-        status = _STATUS_LABEL.get(row["status"], row["status"])
+        status = status_words(device_from_dict(row)).upper()
         signed = driver.get("is_signed")
         signed_text = (
             "signed" if signed is True else "not signed" if signed is False
@@ -360,7 +355,8 @@ def render_manifest_text(manifest: PassengerManifest) -> str:
         if update and row["status"] == STATUS_UPDATE_AVAILABLE:
             line += (
                 f"; update offered: version "
-                f"{update['version'] or 'unknown'}"
+                f"{update['version'] or 'unknown'} from "
+                f"{update['source_label']}"
             )
         lines.append(line)
 

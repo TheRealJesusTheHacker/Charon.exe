@@ -11,7 +11,7 @@ of the door:
 - A download continues where a broken connection left it, and it only
   gets its final name when it is complete.
 
-Windows' own web library (WinHTTP) carries the requests. It uses the
+Windows' own web library (WinHTTP) does the talking. It uses the
 proxy the PC uses, and it fetches a missing root certificate the way
 a browser does; Python's own library can do neither, and fails on a
 freshly installed Windows.

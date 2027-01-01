@@ -1,0 +1,281 @@
+"""CHARON.EXE — asking the makers' own sources during a scan.
+
+Windows Update looks at the whole PC by itself. This module asks the
+other two about single devices: NVIDIA about its cards, and the
+Microsoft Update Catalog about devices that run on their maker's
+driver or do not work. The rules for what may be offered live in
+``nvidia`` and ``ms_catalog``; here it is only decided who is asked,
+how long, and what to say when nobody answers.
+
+Lookups only. A source that fails never stops the other one.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from concurrent.futures import TimeoutError as FuturesTimeout
+from dataclasses import dataclass, field
+from typing import Callable
+
+from . import ms_catalog, nvidia
+from .fetch import FetchError, HttpsFetcher
+from .model import (
+    GROUP_MAKER,
+    SOURCE_CATALOG,
+    SOURCE_LABELS,
+    SOURCE_NVIDIA,
+    InstalledDriver,
+    MakerAnswer,
+    SourceStatus,
+    group_for,
+)
+from .winsys import WindowsFacts, windows_facts
+
+log = logging.getLogger("charon.sources")
+
+#: Time for all lookups of one scan together.
+LOOKUP_SECONDS = 60
+#: Lookups at the same time. The catalog is a public service.
+_AT_ONCE = 4
+#: So many failures in a row mean the service is down, not one page.
+_FAILURES_UNTIL_SILENT = 3
+
+# Official support pages, shown as information only. Charon never
+# reads them.
+_SUPPORT_PAGES = {
+    "amd": ("AMD", "https://www.amd.com/en/support/download/drivers.html"),
+    "asus": ("ASUS", "https://www.asus.com/support/download-center/"),
+    "broadcom": ("Broadcom", "https://www.broadcom.com/support/download-search"),
+    "dell": ("Dell", "https://www.dell.com/support/home"),
+    "hp": ("HP", "https://support.hp.com/us-en/drivers"),
+    "intel": (
+        "Intel",
+        "https://www.intel.com/content/www/us/en/download-center/home.html",
+    ),
+    "lenovo": ("Lenovo", "https://pcsupport.lenovo.com"),
+    "logitech": ("Logitech", "https://support.logi.com"),
+    "mediatek": ("MediaTek", "https://www.mediatek.com"),
+    "qualcomm": ("Qualcomm", "https://www.qualcomm.com/support"),
+    "razer": ("Razer", "https://support.razer.com"),
+    "realtek": ("Realtek", "https://www.realtek.com/Download/Index"),
+    "samsung": ("Samsung", "https://www.samsung.com/us/support/"),
+    "western digital": (
+        "Western Digital",
+        "https://www.westerndigital.com/support",
+    ),
+}
+
+TellFn = Callable[[str, "int | None", str], None]
+
+
+@dataclass
+class MakerLookup:
+    """Answers in the order of the drivers, and who answered."""
+
+    answers: list[MakerAnswer] = field(default_factory=list)
+    statuses: list[SourceStatus] = field(default_factory=list)
+
+
+def support_note(driver: InstalledDriver) -> str:
+    """Where the maker of this driver offers its own downloads."""
+    if group_for(driver) != GROUP_MAKER:
+        return ""
+    page = _SUPPORT_PAGES.get(ms_catalog.maker_key(driver.provider))
+    if page is None:
+        return ""
+    return (
+        f"Charon cannot ask {page[0]} directly. Its own support page: {page[1]}"
+    )
+
+
+class _CatalogHealth:
+    """Stops asking a catalog that is down, and counts what was done."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._in_a_row = 0
+        self.silent = False
+
+    def note(self, worked: bool) -> None:
+        with self._lock:
+            self._in_a_row = 0 if worked else self._in_a_row + 1
+            if self._in_a_row >= _FAILURES_UNTIL_SILENT:
+                self.silent = True
+
+
+def _status(source: str, answered: bool, message: str) -> SourceStatus:
+    return SourceStatus(
+        id=source,
+        label=SOURCE_LABELS[source],
+        answered=answered,
+        message=message,
+    )
+
+
+def ask_makers(
+    drivers: list[InstalledDriver],
+    *,
+    system_maker: str = "",
+    facts: WindowsFacts | None = None,
+    fetcher=None,
+    tell: TellFn = lambda message, percent, status: None,
+    seconds: float = LOOKUP_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> MakerLookup:
+    """Ask NVIDIA and the catalog about these drivers."""
+    facts = facts or windows_facts()
+    fetcher = fetcher or HttpsFetcher()
+    began = clock()
+
+    def out_of_time() -> bool:
+        return clock() - began > seconds
+
+    answers = [MakerAnswer() for _ in drivers]
+    lookup = MakerLookup(answers=answers)
+
+    # NVIDIA first: two short lists and one question per card.
+    settled: set[int] = set()
+    cards = [i for i, d in enumerate(drivers) if nvidia.card_chip(d)]
+    if cards:
+        tell("Asking NVIDIA", 45, "")
+        service = nvidia.NvidiaService(fetcher)
+        try:
+            for i in cards:
+                found = nvidia.find_driver(drivers[i], facts, service)
+                if found.candidate is not None:
+                    settled.add(i)
+                answers[i] = MakerAnswer(
+                    candidate=found.candidate,
+                    # A card NVIDIA's list does not settle was not
+                    # really answered for.
+                    checked_by=(SOURCE_NVIDIA,) if found.candidate else (),
+                    notes=(found.note,) if found.note else (),
+                )
+            lookup.statuses.append(
+                _status(SOURCE_NVIDIA, True, "NVIDIA answered.")
+            )
+            tell("NVIDIA answered", 50, "answered")
+        except (FetchError, ValueError, KeyError) as exc:
+            log.warning(
+                "NVIDIA: no answer: %s %s", exc, getattr(exc, "detail", "")
+            )
+            lookup.statuses.append(
+                _status(
+                    SOURCE_NVIDIA,
+                    False,
+                    "NVIDIA didn't answer, so nothing is said about its "
+                    "newest driver.",
+                )
+            )
+            tell("NVIDIA didn't answer", 50, "no_answer")
+        log.info("NVIDIA: %.1f s", clock() - began)
+
+    # The catalog, for everything NVIDIA did not settle.
+    to_ask: list[int] = []
+    for i, driver in enumerate(drivers):
+        if i in settled:
+            continue
+        reason = ms_catalog.why_not_asked(driver, facts)
+        if not reason:
+            to_ask.append(i)
+        elif group_for(driver) == GROUP_MAKER:
+            answers[i] = _with_note(answers[i], reason)
+    if to_ask:
+        _ask_catalog(
+            lookup, drivers, to_ask, facts, fetcher, system_maker, tell,
+            out_of_time, max(1.0, seconds - (clock() - began)), sleep,
+        )
+        log.info("makers' sources: %.1f s", clock() - began)
+
+    for i, driver in enumerate(drivers):
+        note = support_note(driver)
+        if note and answers[i].candidate is None and not nvidia.card_chip(driver):
+            answers[i] = _with_note(answers[i], note)
+    return lookup
+
+
+def _with_note(answer: MakerAnswer, note: str) -> MakerAnswer:
+    return MakerAnswer(
+        candidate=answer.candidate,
+        checked_by=answer.checked_by,
+        notes=answer.notes + (note,),
+    )
+
+
+def _ask_catalog(
+    lookup, drivers, to_ask, facts, fetcher, system_maker, tell,
+    out_of_time, seconds_left, sleep,
+) -> None:
+    label = SOURCE_LABELS[SOURCE_CATALOG]
+    tell(f"Asking the {label}", 50, "")
+    catalog = ms_catalog.Catalog(fetcher, sleep)
+    health = _CatalogHealth()
+
+    def ask(i: int):
+        if health.silent or out_of_time():
+            raise TimeoutError
+        try:
+            offer = ms_catalog.find_driver(
+                drivers[i],
+                facts,
+                catalog,
+                system_maker=system_maker,
+                out_of_time=lambda: health.silent or out_of_time(),
+            )
+        except (FetchError, ValueError) as exc:
+            log.warning(
+                "catalog lookup failed: %s %s", exc, getattr(exc, "detail", "")
+            )
+            health.note(False)
+            raise
+        health.note(True)
+        return offer
+
+    pool = ThreadPoolExecutor(_AT_ONCE, thread_name_prefix="catalog")
+    jobs: dict[Future, int] = {pool.submit(ask, i): i for i in to_ask}
+    done = 0
+    try:
+        # A few seconds of grace: a request on its way may still land.
+        for job in as_completed(jobs, timeout=seconds_left + 5):
+            i = jobs[job]
+            try:
+                offer = job.result()
+            except (FetchError, ValueError, TimeoutError):
+                continue
+            done += 1
+            before = lookup.answers[i]
+            lookup.answers[i] = MakerAnswer(
+                candidate=offer,
+                checked_by=before.checked_by + (SOURCE_CATALOG,),
+                notes=before.notes,
+            )
+            tell(
+                f"Asking the {label}: {done} of {len(to_ask)} devices",
+                50 + 30 * done // len(to_ask),
+                "",
+            )
+    except FuturesTimeout:
+        pass
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    complete = done == len(to_ask)
+    if complete:
+        message = f"Looked up {done} devices."
+    elif done:
+        message = (
+            f"Not finished: {done} of {len(to_ask)} devices were looked up "
+            f"before the time ran out or the connection failed."
+        )
+    else:
+        message = f"The {label} didn't answer."
+    lookup.statuses.append(_status(SOURCE_CATALOG, complete, message))
+    tell(
+        f"{label}: {message}",
+        80,
+        "answered" if complete else "no_answer",
+    )

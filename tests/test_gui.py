@@ -1280,33 +1280,28 @@ def test_every_screen_draws(window, monkeypatch, qapp, tmp_path):
     reason="COM apartment behaviour is Windows-only",
 )
 def test_engine_worker_can_use_com_on_windows(window, qapp):
-    """Probe/guard: the engine runs on the worker thread, so COM
-    activation from that thread is exercised against the real thing
-    on the Windows runner — creating the Windows Update session,
-    exactly what a GUI scan does first. The 2026-10-20 kit hunt
-    suspected an apartment defect here ('CoInitialize has not been
-    called'); the probe PASSED on windows-latest pre-fix, clearing
-    that suspicion with evidence, and stays as the guard so a
-    future threading change that breaks it fails here, not on a
-    user's PC."""
-    outcome = {}
+    """Every step gets a new thread, and each must reach the real
+    Windows Update session. The first thread of a process always
+    could; the second never did without a COM session of its own, so
+    one worker proves nothing."""
+    from charon.com_scope import run_in_com
 
-    def engine(emit):
+    outcomes = []
+
+    def engine():
         import win32com.client
 
         session = win32com.client.Dispatch("Microsoft.Update.Session")
-        return session is not None
+        return session.CreateUpdateSearcher() is not None
 
-    worker = gui.EngineWorker(lambda emit: engine(emit))
-    worker.succeeded.connect(lambda result: outcome.update(ok=result))
-    worker.failed.connect(lambda exc: outcome.update(error=exc))
-    worker.start()
-    assert worker.wait(15000), "worker thread did not finish"
-    qapp.processEvents()
-    assert outcome.get("error") is None, (
-        f"engine failed on the worker thread: {outcome.get('error')!r}"
-    )
-    assert outcome.get("ok") is True
+    for _step in range(3):
+        worker = gui.EngineWorker(lambda emit: run_in_com(engine))
+        worker.succeeded.connect(outcomes.append)
+        worker.failed.connect(outcomes.append)
+        worker.start()
+        assert worker.wait(15000), "worker thread did not finish"
+        qapp.processEvents()
+    assert outcomes == [True] * 3
 
 
 @pytest.mark.skipif(
@@ -1325,18 +1320,14 @@ def test_real_session_shape_and_update_collection_coclass():
        the shape both seams now build through their collection
        factory.
 
-    The probe initializes its own COM apartment explicitly: this
-    test is about API shape, not apartment policy (activation
-    from the app's real threads is the worker probe's subject,
-    above — and a thread that reuses an already-imported COM
-    stack without initializing gets 'CoInitialize has not been
-    called', as this probe's first version rediscovered).
+    The objects live inside the COM scope, which frees them before it
+    closes COM. Freed later, they crash the process.
     """
-    import pythoncom
-    import win32com.client
+    from charon.com_scope import run_in_com
 
-    pythoncom.CoInitialize()
-    try:
+    def probe():
+        import win32com.client
+
         session = win32com.client.Dispatch("Microsoft.Update.Session")
         with pytest.raises(Exception):
             session.CreateUpdateCollection()
@@ -1344,8 +1335,8 @@ def test_real_session_shape_and_update_collection_coclass():
             "Microsoft.Update.UpdateColl"
         )
         assert int(collection.Count) == 0
-    finally:
-        pythoncom.CoUninitialize()
+
+    run_in_com(probe)
 
 
 def test_engine_worker_drops_its_callable_after_running(qapp):
