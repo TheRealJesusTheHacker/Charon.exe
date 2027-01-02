@@ -37,7 +37,7 @@ file, in the open — never as a quiet edit elsewhere:
   ``elevation.py`` asks Windows for administrator rights and nothing
   else, ``applog.py`` writes the log file. Drivers now also come from
   NVIDIA and the Microsoft Update Catalog (owner's order, 2026-12-31):
-  ``nvidia.py``, ``ms_catalog.py`` and ``sources.py`` only look things
+  ``nvidia.py``, ``intel.py``, ``ms_catalog.py`` and ``sources.py`` look things
   up, ``package_checks.py`` proves a package, and ``package_install.py``
   is the one seam that hands it to Windows, called by ``apply.py``
   through ``maker_packages.py`` behind the toll gate.
@@ -71,6 +71,7 @@ EXPECTED_MODULES = {
     "fetch.py",
     "gui.py",
     "hud.py",
+    "intel.py",
     "inventory.py",
     "maker_packages.py",
     "manifest.py",
@@ -274,6 +275,8 @@ def test_only_official_hosts_are_reachable():
         "www.nvidia.com",
         "gfwsl.geforce.com",
         ".download.nvidia.com",
+        "dsadata.intel.com",
+        "downloadmirror.intel.com",
     }
 
 

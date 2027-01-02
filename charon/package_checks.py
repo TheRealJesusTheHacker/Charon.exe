@@ -37,6 +37,7 @@ from .winsys import (
 log = logging.getLogger("charon.package_checks")
 
 NVIDIA_SIGNER = "NVIDIA Corporation"
+INTEL_SIGNER = "Intel Corporation"
 HARDWARE_SIGNER = "Microsoft Windows Hardware Compatibility Publisher"
 
 #: Classes Charon never installs: firmware can break a device for good,
@@ -66,6 +67,21 @@ def file_sha256(path: Path) -> str:
         while chunk := stream.read(1024 * 1024):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def require_sha1(path: Path, expected: str) -> None:
+    """Intel publishes nothing stronger. This only notices a wrong or
+    damaged file; who made it is proven by the signature."""
+    digest = hashlib.sha1(usedforsecurity=False)
+    with open(path, "rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    if digest.hexdigest() != expected.lower():
+        raise PackageRefused(
+            "The downloaded file does not match the checksum its source "
+            "published, so Charon did not use it.",
+            detail=f"sha1 {digest.hexdigest()}, expected {expected}",
+        )
 
 
 def require_sha256(path: Path, expected: str) -> None:
@@ -295,13 +311,22 @@ def _verify(path: Path, *, check_revocation: bool) -> Signature:
 
 def require_nvidia(path: Path) -> str:
     """The signer's name, when this file is NVIDIA's own."""
+    return _require_maker(path, NVIDIA_SIGNER, "NVIDIA")
+
+
+def require_intel(path: Path) -> str:
+    """The signer's name, when this file is Intel's own."""
+    return _require_maker(path, INTEL_SIGNER, "Intel")
+
+
+def _require_maker(path: Path, signer: str, maker: str) -> str:
     found = read_signature(path)
     if not (
         found.valid
-        and found.signer == NVIDIA_SIGNER
-        and found.organization == NVIDIA_SIGNER
+        and found.signer == signer
+        and found.organization == signer
     ):
-        raise _wrong_signer("NVIDIA", found)
+        raise _wrong_signer(maker, found)
     return found.signer
 
 

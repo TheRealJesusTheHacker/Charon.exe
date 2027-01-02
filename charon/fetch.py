@@ -39,6 +39,8 @@ ALLOWED_HOSTS = (
     "www.nvidia.com",
     "gfwsl.geforce.com",
     ".download.nvidia.com",
+    "dsadata.intel.com",
+    "downloadmirror.intel.com",
 )
 
 #: The Microsoft Update Catalog.
@@ -108,8 +110,8 @@ def check_address(url: str) -> SplitResult:
         or not allowed
     ):
         raise FetchError(
-            "Charon only talks to Microsoft and NVIDIA over a secure "
-            "connection, and this address is neither.",
+            "Charon only talks to Microsoft, NVIDIA and Intel over a secure "
+            "connection, and this address is none of them.",
             detail=f"refused address: {url}",
         )
     return parts
@@ -149,6 +151,9 @@ class HttpsFetcher:
     def get_text(self, url: str, *, seconds: float = 30) -> str:
         return self._text("GET", url, b"", seconds)
 
+    def get_bytes(self, url: str, *, seconds: float = 30) -> bytes:
+        return self._read("GET", url, b"", seconds)
+
     def post_form(
         self, url: str, fields: dict[str, str], *, seconds: float = 30
     ) -> str:
@@ -160,10 +165,17 @@ class HttpsFetcher:
         return self._text("POST", url, urlencode(fields).encode(), seconds)
 
     def _text(self, method: str, url: str, body: bytes, seconds: float) -> str:
+        return self._read(method, url, body, seconds).decode(
+            "utf-8", errors="replace"
+        )
+
+    def _read(
+        self, method: str, url: str, body: bytes, seconds: float
+    ) -> bytes:
         deadline = self._clock() + seconds
         for attempt in range(1, _TEXT_TRIES + 1):
             try:
-                return self._text_once(method, url, body, deadline)
+                return self._read_once(method, url, body, deadline)
             except _Dropped as exc:
                 log.info("attempt %d for %s: %s", attempt, url, exc.detail)
                 if attempt == _TEXT_TRIES or self._clock() >= deadline:
@@ -171,9 +183,9 @@ class HttpsFetcher:
                 self._sleep(1)
         raise AssertionError("unreachable")
 
-    def _text_once(
+    def _read_once(
         self, method: str, url: str, body: bytes, deadline: float
-    ) -> str:
+    ) -> bytes:
         response = self._open(method, url, {}, body)
         try:
             if response.status != 200:
@@ -190,7 +202,7 @@ class HttpsFetcher:
                     raise _Dropped(
                         "The answer took too long.", detail=f"deadline: {url}"
                     )
-            return data.decode("utf-8", errors="replace")
+            return bytes(data)
         finally:
             response.close()
 

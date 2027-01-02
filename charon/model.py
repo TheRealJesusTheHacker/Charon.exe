@@ -23,11 +23,13 @@ STATUS_UNKNOWN = "unknown"
 # Who can offer a driver. The ids are stored in reports and ledgers.
 SOURCE_WINDOWS_UPDATE = "windows_update"
 SOURCE_NVIDIA = "nvidia"
+SOURCE_INTEL = "intel"
 SOURCE_CATALOG = "ms_catalog"
 
 SOURCE_LABELS = {
     SOURCE_WINDOWS_UPDATE: "Windows Update",
     SOURCE_NVIDIA: "NVIDIA",
+    SOURCE_INTEL: "Intel",
     SOURCE_CATALOG: "Microsoft Update Catalog",
 }
 

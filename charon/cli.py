@@ -373,8 +373,8 @@ def render_report(report: ScanReport) -> str:
     )
     lines.append(
         "Charon asks official sources only: Windows Update, the "
-        "Microsoft Update Catalog and, for NVIDIA cards, NVIDIA. Other "
-        "makers may have newer drivers on their own pages."
+        "Microsoft Update Catalog, and NVIDIA and Intel for their own "
+        "devices. Other makers may have newer drivers on their own pages."
     )
     return "\n".join(lines)
 

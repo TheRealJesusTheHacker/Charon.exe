@@ -1,4 +1,4 @@
-"""CHARON.EXE — packages from NVIDIA and the Update Catalog.
+"""CHARON.EXE — packages from NVIDIA, Intel and the Update Catalog.
 
 Downloading them, and getting them ready to install. Both steps prove
 the same things: the content, the signature and who signed it, and for
@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from . import intel
 from . import package_checks as checks
 from .download import (
     EVENT_UPDATE_PROGRESS,
@@ -32,11 +33,11 @@ from .download import (
     started_event,
 )
 from .fetch import FetchError, HttpsFetcher, ensure_room
-from .model import SOURCE_CATALOG, SOURCE_NVIDIA
+from .model import SOURCE_CATALOG, SOURCE_INTEL, SOURCE_NVIDIA
 from .ms_catalog import Catalog
 from .nvidia import NvidiaService, still_listed
 from .package_checks import PackageRefused
-from .package_install import install_inf, install_nvidia
+from .package_install import install_inf, install_intel, install_nvidia
 from .winsys import WindowsFacts, windows_facts
 from .wua_install import InstallOutcome
 
@@ -50,6 +51,8 @@ _ROOM_FACTOR = 4
 _CATALOG_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _NVIDIA_ID = re.compile(r"\d{1,6}-\d{1,6}-\d{1,6}")
 _NVIDIA_VERSION = re.compile(r"\d{3}\.\d{2}")
+_INTEL_ID = re.compile(r"(graphics|wifi|bluetooth)-\d{1,9}")
+_INTEL_VERSION = re.compile(r"\d{1,5}(\.\d{1,5}){3}")
 
 
 def _package_name(source: str, update_id: str, version: str) -> str:
@@ -63,6 +66,12 @@ def _package_name(source: str, update_id: str, version: str) -> str:
         and _NVIDIA_VERSION.fullmatch(version)
     ):
         return f"nvidia-{update_id}-{version}.exe"
+    if (
+        source == SOURCE_INTEL
+        and _INTEL_ID.fullmatch(update_id)
+        and _INTEL_VERSION.fullmatch(version)
+    ):
+        return f"intel-{update_id}-{version}.exe"
     raise PackageRefused(
         "This record does not describe a package Charon knows.",
         detail=f"source {source!r}, id {update_id!r}, version {version!r}",
@@ -119,13 +128,16 @@ class PackageSeam:
             key = (u.source, u.update_id, u.version)
             groups.setdefault(key, []).append(entry)
         nvidia = NvidiaService(self._fetcher)
+        intel_service = intel.IntelService(self._fetcher)
         catalog = Catalog(self._fetcher)
         results: dict[int, StagedResult] = {}
         for group in groups.values():
             for entry in group:
                 emit(started_event(entry))
             try:
-                fields = self._fetch_one(group, nvidia, catalog, emit)
+                fields = self._fetch_one(
+                    group, nvidia, intel_service, catalog, emit
+                )
             except (PackageRefused, FetchError) as exc:
                 log.warning(
                     "%s not downloaded: %s",
@@ -154,7 +166,7 @@ class PackageSeam:
                 emit(completed_event(result))
         return [results[id(entry)] for entry in entries]
 
-    def _fetch_one(self, group, nvidia, catalog, emit) -> dict:
+    def _fetch_one(self, group, nvidia, intel_service, catalog, emit) -> dict:
         update = group[0].update
         target = self._folder / _package_name(
             update.source, update.update_id, update.version
@@ -164,6 +176,11 @@ class PackageSeam:
             if not still_listed(nvidia, update):
                 return gone
             address, expected = update.download_url, ""
+        elif update.source == SOURCE_INTEL:
+            package = intel.listed(intel_service, update)
+            if package is None:
+                return gone
+            address, expected = package.address, package.sha1
         else:
             details = catalog.details(update.update_id)
             if details.version != update.version:
@@ -200,7 +217,11 @@ class PackageSeam:
             raise
         return {
             "status": "succeeded",
-            "sha256": expected or checks.file_sha256(target),
+            # The catalog's own sum was just confirmed; the makers
+            # publish none of this kind.
+            "sha256": expected
+            if update.source == SOURCE_CATALOG
+            else checks.file_sha256(target),
             "signer": signer,
             "package_path": str(target),
             "size_bytes": target.stat().st_size,
@@ -209,6 +230,9 @@ class PackageSeam:
     def _check(self, package, source, expected, devices, version) -> str:
         if source == SOURCE_NVIDIA:
             return checks.require_nvidia(package)
+        if source == SOURCE_INTEL:
+            checks.require_sha1(package, expected)
+            return checks.require_intel(package)
         checks.require_sha256(package, expected)
         signer = checks.require_microsoft_hardware(package)
         with checks.private_folder() as folder:
@@ -248,6 +272,12 @@ class PackageSeam:
             if first.source == SOURCE_NVIDIA:
                 checks.require_nvidia(copy)
                 return PreparedPackage(folder, lambda: install_nvidia(copy))
+            if first.source == SOURCE_INTEL:
+                checks.require_intel(copy)
+                kind = first.update_id.partition("-")[0]
+                return PreparedPackage(
+                    folder, lambda: install_intel(copy, kind)
+                )
             checks.require_microsoft_hardware(copy)
             unpacked = folder / "driver"
             unpacked.mkdir()

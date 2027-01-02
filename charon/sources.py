@@ -1,13 +1,14 @@
 """CHARON.EXE — asking the makers' own sources during a scan.
 
 Windows Update looks at the whole PC by itself. This module asks the
-other two about single devices: NVIDIA about its cards, and the
-Microsoft Update Catalog about devices that run on their maker's
-driver or do not work. The rules for what may be offered live in
-``nvidia`` and ``ms_catalog``; here it is only decided who is asked,
-how long, and what to say when nobody answers.
+others about single devices: NVIDIA about its cards, Intel about its
+graphics, Wi-Fi and Bluetooth, and the Microsoft Update Catalog about
+devices that run on their maker's driver or do not work. The rules for
+what may be offered live in ``nvidia``, ``intel`` and ``ms_catalog``;
+here it is only decided who is asked, how long, and what to say when
+nobody answers.
 
-Lookups only. A source that fails never stops the other one.
+Lookups only. A source that fails never stops the others.
 """
 
 from __future__ import annotations
@@ -21,17 +22,19 @@ from pathlib import Path
 from datetime import date
 from typing import Callable
 
-from . import ms_catalog, nvidia
+from . import intel, ms_catalog, nvidia
 from .download import default_ledger_path
 from .fetch import FetchError, HttpsFetcher
 from .model import (
     GROUP_MAKER,
     SOURCE_CATALOG,
+    SOURCE_INTEL,
     SOURCE_LABELS,
     SOURCE_NVIDIA,
     InstalledDriver,
     MakerAnswer,
     SourceStatus,
+    compare_versions,
     group_for,
 )
 from .winsys import WindowsFacts, windows_facts
@@ -88,6 +91,9 @@ def support_note(driver: InstalledDriver) -> str:
     page = _SUPPORT_PAGES.get(ms_catalog.maker_key(driver.provider))
     if page is None:
         return ""
+    if page[0] == "Intel":
+        # Intel's list has graphics, Wi-Fi and Bluetooth only.
+        return f"Intel's list does not cover this kind of device: {page[1]}"
     return (
         f"Charon cannot ask {page[0]} directly. Its own support page: {page[1]}"
     )
@@ -141,7 +147,7 @@ def ask_makers(
     sleep: Callable[[float], None] = time.sleep,
     memory: Path | None = None,
 ) -> MakerLookup:
-    """Ask NVIDIA and the catalog about these drivers."""
+    """Ask NVIDIA, Intel and the catalog about these drivers."""
     facts = facts or windows_facts()
     fetcher = fetcher or HttpsFetcher()
     began = clock()
@@ -189,7 +195,46 @@ def ask_makers(
             tell("NVIDIA didn't answer", 50, "no_answer")
         log.info("NVIDIA: %.1f s", clock() - began)
 
-    # The catalog, for everything NVIDIA did not settle.
+    # Intel: one small list answers for every device.
+    ours = [i for i, d in enumerate(drivers) if intel.is_asked_about(d)]
+    if ours:
+        tell("Asking Intel", 50, "")
+        intel_service = intel.IntelService(fetcher)
+        try:
+            for i in ours:
+                offered = intel.find_driver(drivers[i], facts, intel_service)
+                order = compare_versions(
+                    offered.candidate.version if offered.candidate else "",
+                    drivers[i].version,
+                )
+                if order is not None and order >= 0:
+                    # Older than what runs: another source may know more.
+                    settled.add(i)
+                answers[i] = MakerAnswer(
+                    candidate=offered.candidate,
+                    checked_by=(SOURCE_INTEL,) if offered.candidate else (),
+                    notes=offered.notes,
+                )
+            lookup.statuses.append(
+                _status(SOURCE_INTEL, True, "Intel answered.")
+            )
+            tell("Intel answered", 50, "answered")
+        except (FetchError, ValueError) as exc:
+            log.warning(
+                "Intel: no answer: %s %s", exc, getattr(exc, "detail", "")
+            )
+            lookup.statuses.append(
+                _status(
+                    SOURCE_INTEL,
+                    False,
+                    "Intel didn't answer, so nothing is said about its "
+                    "newest drivers.",
+                )
+            )
+            tell("Intel didn't answer", 50, "no_answer")
+        log.info("Intel: %.1f s", clock() - began)
+
+    # The catalog, for everything the makers did not settle.
     to_ask: list[int] = []
     for i, driver in enumerate(drivers):
         if i in settled:
@@ -209,7 +254,12 @@ def ask_makers(
 
     for i, driver in enumerate(drivers):
         note = support_note(driver)
-        if note and answers[i].candidate is None and not nvidia.card_chip(driver):
+        if (
+            note
+            and answers[i].candidate is None
+            and not nvidia.card_chip(driver)
+            and not intel.is_asked_about(driver)
+        ):
             answers[i] = _with_note(answers[i], note)
     return lookup
 

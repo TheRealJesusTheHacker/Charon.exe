@@ -138,6 +138,7 @@ SOURCE_LABELS = {
     "windows_update": "Windows Update",
     "ms_catalog": "Microsoft Update Catalog",
     "nvidia": "NVIDIA",
+    "intel": "Intel",
 }
 
 _NO_DRIVER_INSTALLED = 28  # Device Manager's problem code
@@ -625,7 +626,7 @@ class MainWindow(QMainWindow):
         for text, role in (
             (
                 "Charon asks Windows Update, Microsoft's driver catalog and "
-                "hardware makers such as NVIDIA for newer drivers.",
+                "the hardware makers NVIDIA and Intel for newer drivers.",
                 "lead",
             ),
             (

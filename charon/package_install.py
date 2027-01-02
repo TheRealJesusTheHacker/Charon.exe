@@ -110,3 +110,26 @@ def install_nvidia(package: Path) -> InstallOutcome:
         result_code=code,
         reboot_required=code == _NVIDIA_RESTART_REQUIRED,
     )
+
+
+#: Each Intel package is its own kind of installer. None of them
+#: restarts the PC with these switches.
+INTEL_SWITCHES = {
+    "wifi": ("-q",),
+    "bluetooth": ("/qn", "/norestart"),
+}
+_INTEL_SECONDS = 30 * 60
+_ERROR_RESTART_STARTED = 1641
+
+
+def install_intel(package: Path, kind: str) -> InstallOutcome:
+    """Run one of Intel's checked installers, silent, no restart."""
+    code = _run([str(package), *INTEL_SWITCHES[kind]], _INTEL_SECONDS)
+    if isinstance(code, InstallOutcome):
+        return code
+    restart = code in (_ERROR_RESTART_REQUIRED, _ERROR_RESTART_STARTED)
+    if code != 0 and not restart:
+        return _failed(code)
+    return InstallOutcome(
+        status=RESULT_SUCCEEDED, result_code=code, reboot_required=restart
+    )
