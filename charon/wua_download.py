@@ -29,6 +29,7 @@ import logging
 import math
 import sys
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Callable, Protocol
 
 from .download import ProgressEvent
@@ -116,12 +117,23 @@ def _size_bytes(value) -> int | None:
     nonsense — all three come back ``None`` ("WUA didn't say")
     instead of crashing the batch or poisoning the record.
     """
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    # Windows Update's own type for a size arrives as a Decimal.
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         return None
-    if isinstance(value, float) and not math.isfinite(value):
+    if not math.isfinite(value):
         return None
     size = int(value)
     return size if size >= 0 else None
+
+
+_E_ACCESSDENIED = -2147024891
+
+
+def _is_access_denied(exc: Exception) -> bool:
+    """Windows Update only fetches for an administrator. The code sits
+    on the error itself or inside its details."""
+    info = getattr(exc, "excepinfo", None) or ()
+    return _E_ACCESSDENIED in (getattr(exc, "hresult", None), *info)
 
 
 def _status_for_code(code: int) -> tuple[str, str]:
@@ -220,7 +232,7 @@ class ComUpdateDownloader:
             size_bytes = _size_bytes(
                 _com_field(update, "MaxDownloadSize", None)
             )
-            if not bool(_com_field(update, "RequiresUserAcceptance", False)):
+            if bool(_com_field(update, "EulaAccepted", True)):
                 prepared.append((False, size_bytes, "", None))
                 continue
             try:
@@ -290,6 +302,13 @@ class ComUpdateDownloader:
             downloader.Updates = collection
             download_result = downloader.Download()
         except Exception as exc:
+            if _is_access_denied(exc):
+                raise WuaDownloadUnavailable(
+                    "Windows Update only downloads drivers for an "
+                    "administrator. Nothing was downloaded. Start "
+                    "Charon as administrator and try again.",
+                    detail=f"{type(exc).__name__}: {exc}",
+                ) from exc
             raise WuaDownloadUnavailable(
                 "Windows Update couldn't start the download. Nothing "
                 "was downloaded, and nothing was installed.",

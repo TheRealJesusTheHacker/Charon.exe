@@ -1,5 +1,79 @@
 # Changelog — CHARON.EXE
 
+## v1.1.0
+
+Charon now asks the makers, not only Windows Update, and the window can
+finish a whole crossing. The order Scan, Download, Toll, Apply is the
+same, and so is the law: no verified restore point, no install.
+
+**New sources**
+
+- **NVIDIA.** Charon finds your card's newest certified driver, security
+  updates included. Desktop and notebook cards that share a name are told
+  apart by their chip. If Charon cannot tell, it offers nothing.
+- **Intel.** The newest drivers for Intel graphics, Arc cards included, and
+  for Intel Wi-Fi and Bluetooth, from the list Intel's own updater reads. An
+  entry has to name your chip and your Windows release. If your PC's maker
+  adapted the graphics driver, Charon says so on the card and leaves the box
+  empty, so the choice is yours.
+- **Microsoft Update Catalog.** Charon looks up devices that run on their
+  maker's driver, have no driver, or report a driver problem. It offers an
+  entry only when the maker, Windows version, processor, hardware id,
+  version and date all fit.
+- **Everything is proven twice.** Checksum where the source publishes one,
+  signature, signer, and that the driver names your device: after the
+  download, and again right before the install on a copy that only
+  administrators can change.
+- Microsoft's catalog allows only so many searches in a few minutes. Charon
+  asks few, remembers the answers for the next scan, and says so when it
+  could not ask about every device.
+- For makers Charon cannot ask yet, the report names their support page.
+
+**Fixed**
+
+- **The window could only scan.** After the first step, every later one
+  failed to reach Windows Update, so no driver could be downloaded.
+- **Versions from Windows Update were always empty**, so Charon compared
+  dates only. It now reads the version from the title.
+- Devices that share a name are told apart by their id.
+- "Asked, nothing newer offered" and "nobody answered" are now two
+  different results.
+- A driver that only takes over after a restart no longer counts as a
+  failed install.
+- A driver you undid with System Restore can be installed again.
+- The list is saved to the Documents folder even when OneDrive moved it.
+
+**The window**
+
+- New screens for the whole journey, with search, a group for drivers that
+  came with Windows, and results for each driver.
+- A button restarts Charon as administrator when that is needed.
+- It starts faster, uses almost no processor time when idle, and the
+  download is about half the size.
+
+**Under the hood**
+
+- All internet traffic goes through one module that knows only Microsoft,
+  NVIDIA and Intel addresses. Programs start by their full Windows path.
+- A small log helps with troubleshooting. It stays on the PC and leaves out
+  serial numbers and account names.
+- The release pipeline signs the published files after the build.
+- Charon's download, checks and install commands now also run for real, on
+  machines that are thrown away afterwards. A catalog driver, Intel Wi-Fi and
+  Intel Bluetooth install there. The graphics installers run silently and
+  refuse, because those machines have no graphics card.
+
+**Known limits**
+
+- AMD and PC makers such as Dell are not asked directly.
+- Intel's wired network drivers come without an installer and are not offered.
+- Firmware, and storage drivers that work, are left to Windows Update.
+- No graphics driver has been installed through this version on a real card
+  yet. If an install does not land, the device check notices and stops, and
+  the restore point is the way back.
+- Charon.exe itself is not code-signed yet, so Windows may warn at the
+  first start.
+
 ## v1.0.6 — 2026-11-25
 
 Bug hunt: the false clean bill of health. The owner ran Charon,

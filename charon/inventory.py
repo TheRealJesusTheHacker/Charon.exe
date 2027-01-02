@@ -1,6 +1,6 @@
 """CHARON.EXE — normalization: raw seam output → clean model objects.
 
-Pure logic, no OS access. Both inventory sources (the CIM device query
+Pure logic, no OS access. Both inventory sources (the device query
 and the pnputil driver-store enumeration) and the Windows Update
 search results are normalized here into the dataclasses in ``model``.
 """
@@ -19,6 +19,41 @@ from .model import (
 
 def _text(value) -> str:
     return str(value).strip() if value is not None else ""
+
+
+def _split_ids(value) -> tuple[str, ...]:
+    """The device query joins ids with a comma."""
+    return _hardware_ids(_text(value).split(",")) if value else ()
+
+
+def _device_label(raw: dict) -> str:
+    """The device's name, or the most useful thing known instead."""
+    name = _text(raw.get("DeviceName"))
+    if name:
+        return name
+    ids = _split_ids(raw.get("HardwareIDs")) or _hardware_ids(
+        raw.get("HardWareID")
+    )
+    kind = _text(raw.get("DeviceClass"))
+    if kind:
+        return f"Unnamed {kind} device" + (f" ({ids[0]})" if ids else "")
+    return f"Unnamed device ({ids[0]})" if ids else "Unknown device"
+
+
+def is_placeholder(raw: dict) -> bool:
+    """A row Windows keeps for itself: the root of the device tree and
+    its printer queues. No name, class, driver file or id, so there
+    is nothing to tell a person and nothing to look up."""
+    return not any(
+        _text(raw.get(name))
+        for name in (
+            "DeviceName",
+            "DeviceClass",
+            "InfName",
+            "HardWareID",
+            "HardwareIDs",
+        )
+    )
 
 
 def _hardware_ids(values) -> tuple[str, ...]:
@@ -48,17 +83,22 @@ def _as_bool(value) -> bool | None:
 
 
 def normalize_cim_entry(raw: dict) -> InstalledDriver:
-    """One Win32_PnPSignedDriver row → InstalledDriver."""
+    """One device row → InstalledDriver."""
+    problem = raw.get("ProblemCode")
     return InstalledDriver(
-        device_name=_text(raw.get("DeviceName")) or "Unknown device",
+        device_name=_device_label(raw),
         device_class=_text(raw.get("DeviceClass")),
         provider=_text(raw.get("DriverProviderName")),
         version=_text(raw.get("DriverVersion")),
         driver_date=parse_driver_date(raw.get("DriverDate")),
         inf_name=_text(raw.get("InfName")),
         device_id=_text(raw.get("DeviceID")),
-        hardware_ids=_hardware_ids(raw.get("HardWareID")),
+        hardware_ids=_split_ids(raw.get("HardwareIDs"))
+        or _hardware_ids(raw.get("HardWareID")),
         is_signed=_as_bool(raw.get("IsSigned")),
+        compatible_ids=_split_ids(raw.get("CompatibleIDs")),
+        matching_id=normalize_hardware_id(_text(raw.get("MatchingID"))),
+        problem_code=problem if type(problem) is int else None,
     )
 
 
@@ -104,6 +144,8 @@ def normalize_update(raw: dict) -> UpdateCandidate:
         version=_text(raw.get("version")),
         driver_date=parse_driver_date(date_value),
         hardware_ids=_hardware_ids(raw.get("hardware_ids")),
+        update_id=_text(raw.get("update_id")),
+        size_bytes=raw.get("size_bytes"),
     )
 
 
@@ -130,6 +172,8 @@ def merge_inventories(
 
     drivers: list[InstalledDriver] = []
     for raw in cim_entries:
+        if is_placeholder(raw):
+            continue
         driver = normalize_cim_entry(raw)
         twin = pnp_by_inf.get(driver.inf_name.lower()) if driver.inf_name else None
         if twin is not None:

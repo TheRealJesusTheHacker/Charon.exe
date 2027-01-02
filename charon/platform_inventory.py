@@ -7,41 +7,74 @@ system about installed drivers, and it is strictly query-only:
 - ``pnputil /enum-drivers`` (read-only enumeration, cross-check/fallback)
 
 There is deliberately no code path here that adds, removes, stages, or
-modifies a driver — Phase 1 only looks. The exact commands are pinned
-by the test suite.
+modifies a driver — this seam only looks. The exact commands are
+pinned by the test suite.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import subprocess
+import re
 import sys
 from dataclasses import dataclass, field
 
-log = logging.getLogger("charon.platform_inventory")
-
-# The one and only pnputil invocation this package will ever make in
-# Phase 1: enumerate, nothing else.
-PNPUTIL_ENUM_ARGS = ["pnputil", "/enum-drivers"]
-
-# The one and only PowerShell query: a read-only CIM select piped to
-# JSON. No cmdlets that change state appear in this script, by design
-# and by test.
-CIM_QUERY_SCRIPT = (
-    "Get-CimInstance Win32_PnPSignedDriver | "
-    "Select-Object DeviceName, DeviceClass, DriverProviderName, "
-    "DriverVersion, DriverDate, InfName, DeviceID, HardWareID, IsSigned | "
-    "ConvertTo-Json -Depth 4"
+from .winsys import (
+    PS_UTF8,
+    ToolTimeout,
+    powershell_args,
+    run_hidden,
+    system32,
 )
 
-POWERSHELL_ARGS = [
-    "powershell",
-    "-NoProfile",
-    "-NonInteractive",
-    "-Command",
-    CIM_QUERY_SCRIPT,
-]
+log = logging.getLogger("charon.platform_inventory")
+
+# The one pnputil invocation of this seam: enumerate, nothing else.
+PNPUTIL_ENUM_ARGS = [system32("pnputil.exe"), "/enum-drivers"]
+
+# The one PowerShell query, read-only by design and by test. It
+# answers one row per device. Win32_PnPSignedDriver alone is not
+# enough: it knows a single hardware id, nothing about a problem code,
+# and it leaves out devices that have no driver at all. The ids are
+# joined with a comma, the one character Windows forbids in them.
+# MatchingID is the id the installed driver was chosen by.
+CIM_QUERY_SCRIPT = (
+    PS_UTF8
+    + "$devices = @{}; "
+    "Get-CimInstance Win32_PnPEntity | "
+    "ForEach-Object { $devices[$_.DeviceID] = $_ }; "
+    "$rows = @(Get-CimInstance Win32_PnPSignedDriver | "
+    "Select-Object DeviceName, DeviceClass, DriverProviderName, "
+    "DriverVersion, DriverDate, InfName, DeviceID, HardWareID, IsSigned); "
+    "$known = @{}; "
+    "foreach ($row in $rows) "
+    "{ if ($row.DeviceID) { $known[$row.DeviceID] = $true } }; "
+    "$driverless = @($devices.Values | Where-Object "
+    "{ $_.ConfigManagerErrorCode -and -not $known[$_.DeviceID] } | "
+    "Select-Object @{n='DeviceName';e={$_.Name}}, "
+    "@{n='DeviceClass';e={$_.PNPClass}}, DeviceID); "
+    "$all = foreach ($row in ($rows + $driverless)) { "
+    "$device = $null; $matching = $null; "
+    "if ($row.DeviceID) { "
+    "$device = $devices[$row.DeviceID]; "
+    "$link = (Get-ItemProperty -LiteralPath "
+    "('HKLM:\\SYSTEM\\CurrentControlSet\\Enum\\' + $row.DeviceID) "
+    "-ErrorAction SilentlyContinue).Driver; "
+    "if ($link) { $matching = (Get-ItemProperty -LiteralPath "
+    "('HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\' + $link) "
+    "-ErrorAction SilentlyContinue).MatchingDeviceId } }; "
+    "$row | Select-Object *, "
+    "@{n='HardwareIDs';e={$device.HardwareID -join ','}}, "
+    "@{n='CompatibleIDs';e={$device.CompatibleID -join ','}}, "
+    "@{n='MatchingID';e={$matching}}, "
+    "@{n='ProblemCode';e={$device.ConfigManagerErrorCode}} }; "
+    "$pc = Get-CimInstance Win32_ComputerSystem | Select-Object "
+    "@{n='SystemManufacturer';e={$_.Manufacturer}}, "
+    "@{n='SystemType';e={$_.PCSystemType}}; "
+    "ConvertTo-Json -Depth 4 -InputObject (@($pc) + @($all))"
+)
+
+POWERSHELL_ARGS = powershell_args(CIM_QUERY_SCRIPT)
 
 
 class InventoryUnavailable(Exception):
@@ -65,6 +98,8 @@ class InventoryResult:
     pnputil_entries: list[dict] = field(default_factory=list)
     sources: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    # {"SystemManufacturer": ..., "SystemType": ...} when Windows said.
+    system: dict = field(default_factory=dict)
 
 
 def is_windows() -> bool:
@@ -80,14 +115,8 @@ class SubprocessRunner:
 
     def run(self, args: list[str]) -> str:
         try:
-            proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
-                args,
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            proc = run_hidden(args, timeout=120)
+        except (OSError, ToolTimeout) as exc:
             # A missing tool or a hung query is this seam's designed
             # failure, same as the toll seam's runner converts it —
             # not a raw exception for callers to trip over.
@@ -135,6 +164,38 @@ _PNPUTIL_FIELD_MAP = {
     "signer name": "signer",
 }
 
+_INF_RE = re.compile(r"^[^\\/:]+\.inf$", re.IGNORECASE)
+_PUBLISHED_RE = re.compile(r"^oem\d+\.inf$", re.IGNORECASE)
+_GUID_RE = re.compile(r"^\{[0-9a-f-]{36}\}$", re.IGNORECASE)
+_DATE_VERSION_RE = re.compile(r"^(\d{1,4}[./-]\d{1,2}[./-]\d{1,4})\s+(\d+(?:\.\d+)+)$")
+
+
+def _block_by_position(values: list[str]) -> dict:
+    """One pnputil block read without its labels.
+
+    Windows translates the labels, so on a German or Russian PC the
+    English names never appear. The order of the lines is the same
+    everywhere: published name, original name, provider, class, class
+    GUID, version, signer.
+    """
+    if not values or not _PUBLISHED_RE.match(values[0]):
+        return {}
+    block = {"inf_name": values[0]}
+    rest = values[1:]
+    if rest and _INF_RE.match(rest[0]):
+        block["original_name"] = rest.pop(0)
+    for name in ("provider", "device_class"):
+        if rest and not _GUID_RE.match(rest[0]):
+            block[name] = rest.pop(0)
+    for index, value in enumerate(rest):
+        found = _DATE_VERSION_RE.match(value)
+        if found:
+            block["driver_date_text"], block["version"] = found.groups()
+            if index + 1 < len(rest):
+                block["signer"] = rest[-1]
+            break
+    return block
+
 
 def parse_pnputil_output(text: str) -> list[dict]:
     """Parse ``pnputil /enum-drivers`` text into raw entry dicts.
@@ -146,12 +207,15 @@ def parse_pnputil_output(text: str) -> list[dict]:
     """
     entries: list[dict] = []
     block: dict = {}
+    values: list[str] = []
 
     def flush() -> None:
-        nonlocal block
+        nonlocal block, values
+        if not block:
+            block = _block_by_position(values)
         if block.get("inf_name"):
             entries.append(block)
-        block = {}
+        block, values = {}, []
 
     for raw_line in (text or "").splitlines():
         line = raw_line.strip()
@@ -162,9 +226,11 @@ def parse_pnputil_output(text: str) -> list[dict]:
             continue  # banner and other noise
         key, _, value = line.partition(":")
         target = _PNPUTIL_FIELD_MAP.get(key.strip().lower())
-        if target is None:
-            continue
         value = value.strip()
+        if target is None:
+            if value:
+                values.append(value)
+            continue
         if target == "version_and_date":
             parts = value.split()
             if len(parts) >= 2:
@@ -205,7 +271,13 @@ def collect_inventory(runner=None) -> InventoryResult:
 
     try:
         raw = runner.run(list(POWERSHELL_ARGS))
-        result.cim_entries = parse_cim_json(raw)
+        rows = parse_cim_json(raw)
+        result.system = next(
+            (row for row in rows if "SystemManufacturer" in row), {}
+        )
+        result.cim_entries = [
+            row for row in rows if "SystemManufacturer" not in row
+        ]
         result.sources.append("device query (Win32_PnPSignedDriver)")
     except InventoryUnavailable as exc:
         cim_error = exc.detail or str(exc)

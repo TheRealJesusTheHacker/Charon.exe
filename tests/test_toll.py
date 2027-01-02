@@ -39,6 +39,7 @@ from charon.toll import (
     record_toll,
     require_paid_toll,
 )
+from charon.winsys import powershell_path
 
 YESTERDAY = datetime.now(timezone.utc) - timedelta(hours=25)
 
@@ -490,11 +491,11 @@ def test_powershell_backend_issues_exactly_the_pinned_commands(tmp_path):
 
     assert record.sequence_number == 41
     assert runner.calls == [
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+        [powershell_path(), "-NoProfile", "-NonInteractive", "-Command",
          toll.TOLL_PROBE_SCRIPT],
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+        [powershell_path(), "-NoProfile", "-NonInteractive", "-Command",
          toll.RP_CREATE_SCRIPT_TEMPLATE.format(description=marker)],
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+        [powershell_path(), "-NoProfile", "-NonInteractive", "-Command",
          toll.RP_LIST_SCRIPT],
     ]
 

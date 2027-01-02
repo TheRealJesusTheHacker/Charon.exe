@@ -1,6 +1,6 @@
-"""Shared fixtures and fakes for the Charon Phase 1 test suite.
+"""Shared fixtures and fakes for the Charon test suite.
 
-Everything runs on Linux against recorded fixtures: the fakes stand in
+Everything runs against recorded fixtures: the fakes stand in
 for the two Windows seams (the subprocess runner behind
 ``platform_inventory`` and the searcher behind ``wua``) and record
 exactly what Charon asks the OS to do, so the safety tests can pin
@@ -11,16 +11,65 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from charon import fetch  # noqa: E402
+from charon.model import version_from_title  # noqa: E402
 from charon.platform_inventory import InventoryUnavailable  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 BS = chr(92)  # one backslash, for building Windows-style IDs safely
+
+
+@pytest.fixture(autouse=True)
+def no_internet(monkeypatch):
+    """No test reaches a real server. Without this a scan test asks
+    NVIDIA and the catalog, and a download test fetches real drivers."""
+
+    def refuse():
+        raise fetch.FetchError("offline", detail="tests have no internet")
+
+    monkeypatch.setattr(fetch, "_default_transport", refuse)
+
+
+@pytest.fixture(autouse=True)
+def no_real_windows_update(monkeypatch):
+    """A scan starts its search on a thread of its own. Without this a
+    test that forgot its searcher leaves a real one running, and that
+    one's objects show up in the tests after it."""
+    from charon import wua
+
+    real = wua.ComUpdateSearcher.__init__
+
+    def refuse(self, session=None):
+        if session is None:
+            raise wua.WuaUnavailable("offline", detail="tests ask no real one")
+        real(self, session)
+
+    monkeypatch.setattr(wua.ComUpdateSearcher, "__init__", refuse)
+
+
+@pytest.fixture(autouse=True)
+def no_remembered_answers(monkeypatch, tmp_path_factory):
+    from charon import cli
+
+    path = tmp_path_factory.mktemp("memory") / "answers.json"
+    monkeypatch.setattr(cli, "memory_path", lambda: path)
+
+
+@pytest.fixture(autouse=True)
+def no_real_log(monkeypatch, tmp_path_factory):
+    """The program's own log on this PC is not the tests' notebook."""
+    from charon import applog
+
+    folder = tmp_path_factory.mktemp("log")
+    monkeypatch.setattr(applog, "log_folders", lambda: [folder])
+    yield
+    applog.stop_log_file()
 
 
 def load_fixture(name: str) -> str:
@@ -68,7 +117,7 @@ class RecordingRunner:
     def run(self, args):
         args = list(args)
         self.calls.append(args)
-        tool = args[0]
+        tool = PureWindowsPath(args[0]).stem.lower()
         if tool in self.fail:
             raise InventoryUnavailable(
                 "fake failure", detail=f"{tool} was told to fail"
@@ -103,13 +152,18 @@ class FakeSearcher:
         return out
 
 
-class FakeComUpdate:
-    """A stand-in WUA IUpdate object, shaped for both seams.
+class _Identity:
+    def __init__(self, update_id):
+        self.UpdateID = update_id
 
-    Carries the COM-style attribute names the search seam reads
-    (``Title``, ``DriverModel``, …) and what the download seam needs
-    (``RequiresUserAcceptance``, ``AcceptEula``, ``IsDownloaded``,
-    ``MaxDownloadSize``). Records every acceptance.
+
+class FakeComUpdate:
+    """A stand-in for IWindowsDriverUpdate, shaped for all seams.
+
+    Carries only names that exist in ``wuapi.h``; test_wua.py compares
+    them with the type library of Windows. The real object has no
+    version, so neither has this one: ``version`` only fills the
+    finished mapping that :meth:`raw` hands out.
     """
 
     def __init__(
@@ -126,18 +180,20 @@ class FakeComUpdate:
         max_download_size=None,
         is_downloaded=True,
         is_installed=False,
+        update_id="",
     ):
         self.Title = title
+        self.mapped_version = version or version_from_title(title)
+        self.Identity = _Identity(update_id)
         self.DriverModel = driver_model
         self.DriverClass = driver_class
         self.DriverManufacturer = provider
-        self.DriverVersion = version
         self.DriverVerDate = driver_date
         self.DriverHardwareID = hardware_ids[0] if hardware_ids else ""
         self.hardware_ids = list(hardware_ids)
-        self.RequiresUserAcceptance = requires_eula
+        self.EulaAccepted = not requires_eula
         self._accept_eula_raises = accept_eula_raises
-        self.eula_accepted = False
+        self.eula_accepted = False  # the test's own record
         self.MaxDownloadSize = max_download_size
         self.IsDownloaded = is_downloaded
         self.IsInstalled = is_installed
@@ -145,16 +201,18 @@ class FakeComUpdate:
     def AcceptEula(self):
         if self._accept_eula_raises:
             raise RuntimeError("fake EULA refusal")
+        self.EulaAccepted = True
         self.eula_accepted = True
 
     def raw(self):
         """The raw search mapping this object would arrive as."""
         return {
+            "update_id": self.Identity.UpdateID,
             "title": self.Title,
             "driver_model": self.DriverModel,
             "driver_class": self.DriverClass,
             "provider": self.DriverManufacturer,
-            "version": self.DriverVersion,
+            "version": self.mapped_version,
             "driver_date": self.DriverVerDate,
             "hardware_ids": list(self.hardware_ids),
             "com_update": self,
@@ -187,7 +245,6 @@ class FakeComSession:
         reboot_titles=(),
         install_raises_titles=(),
         installer_setup_raises=False,
-        claims_success_not_installed=(),
     ):
         self.codes_by_title = dict(codes_by_title or {})
         self.default_code = default_code
@@ -199,9 +256,6 @@ class FakeComSession:
         self.reboot_titles = set(reboot_titles)
         self.install_raises_titles = set(install_raises_titles)
         self.installer_setup_raises = installer_setup_raises
-        self.claims_success_not_installed = set(
-            claims_success_not_installed
-        )
         self.installer_constructed = 0
         self.install_calls: list[list] = []
 
@@ -324,14 +378,9 @@ class _FakeComInstaller:
         title = update.Title if update is not None else ""
         if title in self._session.install_raises_titles:
             raise RuntimeError("fake mid-install COM failure")
-        result = _FakeInstallResult(self._session, update)
-        if (
-            update is not None
-            and result.ResultCode in (2, 3)
-            and title not in self._session.claims_success_not_installed
-        ):
-            update.IsInstalled = True
-        return result
+        # IsInstalled stays as it was: the real object keeps what the
+        # search saw and never learns about the install.
+        return _FakeInstallResult(self._session, update)
 
     def __getattr__(self, name):
         raise AssertionError(f"unexpected installer member requested: {name}")

@@ -1,0 +1,42 @@
+name: real-install
+
+# The unit tests never install anything. This runs Charon's own download,
+# checks and install commands for real, on machines GitHub throws away
+# afterwards. They have no such hardware and no System Restore, so this
+# proves the commands and the checks, not a finished crossing.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "charon/*install*.py"
+      - "charon/*package*.py"
+      - "charon/fetch.py"
+      - "charon/intel.py"
+      - "charon/winsys.py"
+      - "tests/real/**"
+      - ".github/workflows/real-install.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [catalog, intel, nvidia]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install --require-hashes -r packaging/requirements-ci.lock.txt
+      - name: Install for real
+        run: python -u -X utf8 tests/real/install_for_real.py ${{ matrix.source }}

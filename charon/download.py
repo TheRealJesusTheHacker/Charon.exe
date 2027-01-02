@@ -10,15 +10,14 @@ report, revalidates the plan against a *fresh* Windows Update search
 (an update can be withdrawn or replaced between scan and download —
 when that happens Charon marks it ``no_longer_available`` and
 downloads **nothing** in its place; silent substitution is a betrayal
-of the manifest), drives the one download seam, and keeps Charon's
+of the manifest), drives the download seam, and keeps Charon's
 download ledger: the record of what is aboard the ferry.
 
-The actual fetch lives behind exactly one seam (``wua_download``) and
-is injected here as a callable, so every behavior in this module is
-testable anywhere. Staging truth, stated here as in the seam:
-``Download()`` stages into the Windows Update cache — there is no
-Charon target folder; the ledger is Charon's record, the cache is
-Windows'.
+The Windows Update fetch lives behind ``wua_download`` and is injected
+here as a callable, so every behavior in this module is testable
+anywhere. It stages into the Windows Update cache. Packages from the
+maker's own sources are fetched by ``maker_packages`` into a folder of
+Charon's; both end as the same kind of ledger row.
 """
 
 from __future__ import annotations
@@ -43,7 +42,9 @@ from .model import (
     ScanReport,
     UpdateCandidate,
     format_date,
+    version_from_title,
 )
+from .winsys import program_data_folder
 
 log = logging.getLogger("charon.download")
 
@@ -82,6 +83,8 @@ class ProgressEvent:
     ``kind`` is one of the EVENT_* constants. ``percent`` is only ever
     set by the seam's progress callback and may be ``None`` the whole
     run — screens must treat progress as a bonus, never a promise.
+    Started and completed events go out once per device; names repeat
+    on one PC, so ``device_id`` says which one is meant.
     """
 
     kind: str
@@ -90,6 +93,7 @@ class ProgressEvent:
     percent: int | None = None
     status: str = ""
     message: str = ""
+    device_id: str = ""
 
 
 EmitFn = Callable[[ProgressEvent], None]
@@ -127,6 +131,8 @@ class DownloadPlan:
     entries: list[DownloadPlanEntry] = field(default_factory=list)
     # Selection tokens the user named that matched nothing.
     not_found: list[str] = field(default_factory=list)
+    # Offers with a caution that nobody asked for by name.
+    left_out: list[DownloadPlanEntry] = field(default_factory=list)
 
     @property
     def empty(self) -> bool:
@@ -165,7 +171,11 @@ def build_download_plan(
             )
         )
     if selection is None:
-        return DownloadPlan(entries=available)
+        # What may cost the owner something has to be named.
+        return DownloadPlan(
+            entries=[e for e in available if not e.update.caution],
+            left_out=[e for e in available if e.update.caution],
+        )
 
     chosen: list[DownloadPlanEntry] = []
     not_found: list[str] = []
@@ -200,13 +210,21 @@ class ResolvedEntry:
 def _same_update(plan: UpdateCandidate, fresh: UpdateCandidate) -> bool:
     """Is the fresh result the *same* update the scan promised?
 
-    Same title and same version. Hardware IDs must overlap when both
-    sides name them. A newer version under the same title is a
-    *different* offer — revalidation never upgrades the ticket.
+    The same update id settles it: makers publish many updates under
+    one title and version, each for other hardware. Without ids it
+    takes the same title and the same version, and hardware IDs that
+    overlap when both sides name them. A newer version under the same
+    title is a *different* offer — revalidation never upgrades the
+    ticket.
     """
+    if plan.update_id and fresh.update_id:
+        return plan.update_id.lower() == fresh.update_id.lower()
     if plan.title.strip().lower() != fresh.title.strip().lower():
         return False
-    if (plan.version or "") != (fresh.version or ""):
+    # Records from before 1.1.0 carry no version, only the title.
+    planned = plan.version or version_from_title(plan.title)
+    offered = fresh.version or version_from_title(fresh.title)
+    if planned != offered:
         return False
     if plan.hardware_ids and fresh.hardware_ids:
         return bool(set(plan.hardware_ids) & set(fresh.hardware_ids))
@@ -240,19 +258,25 @@ def revalidate_plan(
                 ResolvedEntry(entry=entry, available=True, com_update=hit[1])
             )
             continue
-        update = entry.update
-        note = (
-            f"Windows Update no longer offers version "
-            f"{update.version or 'unknown'} of the "
-            f"{entry.device_name} driver (offered at scan time from "
-            f"{format_date(update.driver_date)}). It may have been "
-            f"withdrawn or replaced. Charon downloaded nothing in "
-            f"its place."
-        )
         resolved.append(
-            ResolvedEntry(entry=entry, available=False, note=note)
+            ResolvedEntry(
+                entry=entry, available=False, note=gone_note(entry)
+            )
         )
     return resolved
+
+
+def gone_note(entry: DownloadPlanEntry) -> str:
+    """Why an update that was offered at scan time is not fetched."""
+    update = entry.update
+    return (
+        f"{update.source_label} no longer offers version "
+        f"{update.version or 'unknown'} of the "
+        f"{entry.device_name} driver (offered at scan time from "
+        f"{format_date(update.driver_date)}). It may have been "
+        f"withdrawn or replaced. Charon downloaded nothing in "
+        f"its place."
+    )
 
 
 # ----------------------------------------------------------------------
@@ -271,23 +295,69 @@ class StagedResult:
     size_bytes: int | None = None
     result_code: int | None = None
     hresult: int | None = None
+    # What was proven about a package from a maker's own source, and
+    # where it waits. Empty for Windows Update, which keeps its own.
+    sha256: str = ""
+    signer: str = ""
+    package_path: str = ""
 
     @property
     def staged(self) -> bool:
         return self.status in STAGED_STATUSES
 
 
+def started_event(entry: DownloadPlanEntry) -> ProgressEvent:
+    return ProgressEvent(
+        kind=EVENT_UPDATE_STARTED,
+        device_name=entry.device_name,
+        title=entry.update.title,
+        device_id=entry.device_id,
+    )
+
+
+def completed_event(result: StagedResult) -> ProgressEvent:
+    return ProgressEvent(
+        kind=EVENT_UPDATE_COMPLETED,
+        device_name=result.entry.device_name,
+        title=result.entry.update.title,
+        # The normalised verdict, the same words the result and the
+        # ledger carry — never a seam's raw vocabulary.
+        status=result.status,
+        message=result.detail,
+        device_id=result.entry.device_id,
+    )
+
+
+def batch_completed_event(results: list[StagedResult]) -> ProgressEvent:
+    staged = sum(1 for r in results if r.staged)
+    failed = sum(1 for r in results if r.status in ("failed", "aborted"))
+    gone = sum(1 for r in results if r.status == RESULT_NO_LONGER_AVAILABLE)
+    return ProgressEvent(
+        kind=EVENT_BATCH_COMPLETED,
+        status="complete",
+        message=(
+            f"{staged} of {len(results)} drivers downloaded"
+            + (f"; {failed} failed" if failed else "")
+            + (f"; {gone} no longer offered" if gone else "")
+            + ". Nothing was installed."
+        ),
+    )
+
+
 def stage_plan(
     resolved: list[ResolvedEntry],
     fetch: FetchFn,
     emit: EmitFn | None = None,
+    *,
+    finish: bool = True,
 ) -> list[StagedResult]:
     """Download everything that still resolves; report all of it.
 
     ``fetch`` is the download seam's entry point, injected. The batch
     is fetched in one call (that is how Windows Update works); the
     results come back per update and are reported per update — one
-    driver's failure never repaints another's verdict.
+    driver's failure never repaints another's verdict. ``finish=False``
+    leaves the closing event to a caller with more drivers to fetch.
     """
     emit = emit or _noop_emit
     by_entry: dict[int, StagedResult] = {}
@@ -295,32 +365,44 @@ def stage_plan(
 
     for item in resolved:
         if not item.available:
-            by_entry[id(item.entry)] = StagedResult(
+            gone = StagedResult(
                 entry=item.entry,
                 status=RESULT_NO_LONGER_AVAILABLE,
                 detail=item.note,
             )
+            by_entry[id(item.entry)] = gone
+            emit(completed_event(gone))
 
     if live:
         for item in live:
-            emit(
-                ProgressEvent(
-                    kind=EVENT_UPDATE_STARTED,
-                    device_name=item.entry.device_name,
-                    title=item.entry.update.title,
-                )
+            emit(started_event(item.entry))
+        # Devices that share a driver share one update object. It goes
+        # into the batch once; its result counts for each of them.
+        objects: list[Any] = []
+        places: list[int] = []
+        for item in live:
+            place = next(
+                (
+                    i
+                    for i, known in enumerate(objects)
+                    if known is item.com_update and known is not None
+                ),
+                None,
             )
-        fetched = fetch(
-            [item.com_update for item in live], emit=emit
-        )
-        if len(fetched) != len(live):
+            if place is None:
+                place = len(objects)
+                objects.append(item.com_update)
+            places.append(place)
+        fetched = fetch(objects, emit=emit)
+        if len(fetched) != len(objects):
             # A seam that answers for fewer updates than it was given
             # has broken the contract; refuse to invent verdicts.
             raise ValueError(
                 f"download seam returned {len(fetched)} results for "
-                f"{len(live)} updates"
+                f"{len(objects)} updates"
             )
-        for item, outcome in zip(live, fetched):
+        for item, place in zip(live, places):
+            outcome = fetched[place]
             status = outcome.status
             detail = outcome.detail
             if status not in LEDGER_STATUSES:
@@ -336,7 +418,7 @@ def stage_plan(
                     f"not downloaded."
                 )
                 status = "failed"
-            by_entry[id(item.entry)] = StagedResult(
+            result = StagedResult(
                 entry=item.entry,
                 status=status,
                 detail=detail,
@@ -345,40 +427,13 @@ def stage_plan(
                 result_code=outcome.result_code,
                 hresult=outcome.hresult,
             )
-            emit(
-                ProgressEvent(
-                    kind=EVENT_UPDATE_COMPLETED,
-                    device_name=item.entry.device_name,
-                    title=item.entry.update.title,
-                    # The normalised verdict, the same words the
-                    # result and the ledger carry — never the seam's
-                    # raw vocabulary, which screens would otherwise
-                    # show for a status Charon itself counts failed.
-                    status=status,
-                    message=detail,
-                )
-            )
+            by_entry[id(item.entry)] = result
+            emit(completed_event(result))
 
     # Verdicts are reported in manifest order, not completion order.
     results = [by_entry[id(item.entry)] for item in resolved]
-
-    staged = sum(1 for r in results if r.staged)
-    failed = sum(
-        1 for r in results if r.status in ("failed", "aborted")
-    )
-    gone = sum(1 for r in results if r.status == RESULT_NO_LONGER_AVAILABLE)
-    emit(
-        ProgressEvent(
-            kind=EVENT_BATCH_COMPLETED,
-            status="complete",
-            message=(
-                f"{staged} of {len(results)} drivers downloaded"
-                + (f"; {failed} failed" if failed else "")
-                + (f"; {gone} no longer offered" if gone else "")
-                + ". Nothing was installed."
-            ),
-        )
-    )
+    if finish:
+        emit(batch_completed_event(results))
     return results
 
 
@@ -399,7 +454,12 @@ def summarize_results(results: list[StagedResult]) -> str:
             f"{len(staged)} of {total} drivers downloaded; "
             + "; ".join(
                 f"the {r.entry.device_name} driver "
-                f"{'failed' if r.status in ('failed', 'aborted') else 'is no longer offered by Windows Update'}"
+                + (
+                    "failed"
+                    if r.status in ("failed", "aborted")
+                    else "is no longer offered by "
+                    f"{r.entry.update.source_label}"
+                )
                 for r in results
                 if not r.staged
             )
@@ -428,8 +488,7 @@ def default_ledger_path() -> Path:
     a setting — losing it loses history, never safety.
     """
     if sys.platform.startswith("win"):
-        base = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
-        return base / "Charon" / LEDGER_FILENAME
+        return program_data_folder() / "Charon" / LEDGER_FILENAME
     base = Path(
         os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")
     )
@@ -473,6 +532,13 @@ def _result_row(result: StagedResult, moment: datetime) -> dict:
         "update_date": format_date(update.driver_date)
         if update.driver_date
         else None,
+        "source": update.source,
+        "update_id": update.update_id,
+        "hardware_ids": list(update.hardware_ids),
+        "address": update.download_url,
+        "sha256": result.sha256,
+        "signer": result.signer,
+        "package_path": result.package_path,
         "result": result.status,
         "eula_accepted": result.eula_accepted,
         "size_bytes": result.size_bytes,

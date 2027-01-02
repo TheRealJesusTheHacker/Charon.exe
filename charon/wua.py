@@ -11,6 +11,9 @@ any class in this module. A search may carry the opaque update object
 fetch the very thing Windows Update just offered — carrying a handle
 is not fetching, and the fetching itself lives only in
 ``wua_download``. The test suite pins this module's API surface.
+
+Every property read here exists in ``wuapi.h``. Windows Update has no
+property for a driver's version, so it is read from the title.
 """
 
 from __future__ import annotations
@@ -18,6 +21,8 @@ from __future__ import annotations
 import logging
 import sys
 from typing import Protocol
+
+from .model import version_from_title
 
 log = logging.getLogger("charon.wua")
 
@@ -66,6 +71,19 @@ def _com_field(obj, name: str, default=""):
     return default if value is None else value
 
 
+def _update_id(update) -> str:
+    identity = _com_field(update, "Identity", None)
+    return str(_com_field(identity, "UpdateID")) if identity else ""
+
+
+def _size(value) -> int | None:
+    try:
+        size = int(value)
+    except (TypeError, ValueError, ArithmeticError):
+        return None
+    return size if size > 0 else None
+
+
 class ComUpdateSearcher:
     """The real Windows searcher, backed by the WUA COM session.
 
@@ -96,16 +114,21 @@ class ComUpdateSearcher:
         updates: list[dict] = []
         for update in result.Updates:
             hardware_id = _com_field(update, "DriverHardwareID")
+            title = str(_com_field(update, "Title"))
             raw = {
-                "title": str(_com_field(update, "Title")),
+                "title": title,
                 "driver_model": str(_com_field(update, "DriverModel")),
                 "driver_class": str(_com_field(update, "DriverClass")),
                 "provider": str(
                     _com_field(update, "DriverManufacturer")
                 ),
-                "version": str(_com_field(update, "DriverVersion")),
+                "version": version_from_title(title),
                 "driver_date": _com_field(update, "DriverVerDate", None),
                 "hardware_ids": [hardware_id] if hardware_id else [],
+                "update_id": _update_id(update),
+                "size_bytes": _size(
+                    _com_field(update, "MaxDownloadSize", None)
+                ),
             }
             if keep_objects:
                 # The opaque seam object, carried for the download
@@ -123,10 +146,7 @@ class ComUpdateSearcher:
         ISearchResult.ResultCode is an OperationResultCode:
         2 = Succeeded, 3 = SucceededWithErrors — for which
         Microsoft documents "the results might be incomplete".
-        Before the 2026-11-25 bug hunt the code never looked:
-        a partial search's collection was treated as the whole
-        truth, every unlisted device read "no word", and the
-        window could still call the PC up to date. A search
+        A search
         Charon cannot trust is a designed failure, exactly like
         a search that cannot run at all. A result object with
         no readable code (a test double, an odd build) is taken

@@ -17,9 +17,10 @@ bulk blast anywhere in this seam.
 
 Honesty rules, mirroring the download seam's:
 
-- A "success" Windows Update claims but the PC doesn't show (the
-  update still reports not-installed afterwards) counts as failed.
-  Truth beats the claim.
+- A "success" here is only Windows Update's word. Whether the driver
+  really landed is settled by ``charon.apply``, which asks Windows
+  Update and the device again: the update object itself cannot say,
+  because its installed flag is the one from the search.
 - A verdict that can't be read is that update's failure, never a
   crash and never an invented success.
 - A restart Windows Update asks for is **reported**, never obeyed:
@@ -79,6 +80,9 @@ class InstallOutcome:
     hresult: int | None = None  # raw WUA error, when present
     reboot_required: bool = False  # reported, NEVER acted on here
     detail: str = ""
+    # The installer did not end in time and was left alone, so its files
+    # must stay where they are.
+    still_running: bool = False
 
 
 class UpdateInstaller(Protocol):
@@ -108,15 +112,15 @@ def _com_field(obj, name: str, default=None):
 
 
 def update_requires_eula(update) -> bool:
-    """Does this update require the user to accept license terms?
+    """Are license terms of this update still to be accepted?
 
     Read here, in the seam, so the apply engine never reaches into
-    COM properties itself. An unreadable answer counts as "no
-    requirement stated" — the Phase 2 record is the authority on
-    whether terms were accepted, and the install itself will fail
-    honestly at Windows Update if terms are outstanding.
+    COM properties itself. An unreadable answer counts as "no" — the
+    download record is the authority on whether terms were accepted,
+    and the install itself will fail honestly at Windows Update if
+    terms are outstanding.
     """
-    return bool(_com_field(update, "RequiresUserAcceptance", False))
+    return not bool(_com_field(update, "EulaAccepted", True))
 
 
 def update_is_downloaded(update) -> bool:
@@ -249,19 +253,7 @@ class ComUpdateInstaller:
                 detail="Windows Update gave no verdict for this "
                 "driver — Charon counts that as not installed.",
             )
-        status, status_note = _status_for_code(code)
-        detail = status_note
-        if status == RESULT_SUCCEEDED and not bool(
-            _com_field(update, "IsInstalled", False)
-        ):
-            # Windows Update claimed the crossing but the driver is
-            # not on the PC. Truth beats the claim.
-            status = RESULT_FAILED
-            detail = (
-                "Windows Update reported success, but the driver "
-                "is not installed on this PC — Charon counts that "
-                "as not crossed."
-            )
+        status, detail = _status_for_code(code)
         return InstallOutcome(
             status=status,
             result_code=code,
