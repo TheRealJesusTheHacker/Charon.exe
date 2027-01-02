@@ -7,8 +7,8 @@ collected by pytest, and it refuses to run outside GitHub Actions.
 
 The machine has none of the hardware. For the catalog a pretend device
 is registered, and its driver is one that only describes a chip and
-loads no code. Intel's and NVIDIA's installers look for real hardware,
-so for those this proves the switches: silent, no question, an end.
+loads no code. The graphics installers look for a real card, so for
+those this proves the switches: silent, no question, and a refusal.
 """
 
 from __future__ import annotations
@@ -148,6 +148,17 @@ def from_intel() -> None:
         assert through_charon(offer, ()).status == "succeeded"
         store = run_hidden([system32("pnputil.exe"), "/enum-drivers"], 60)
         assert offer.version in store.stdout
+    for hardware_id in (
+        r"PCI\VEN_8086&DEV_3E92",  # inside a processor
+        r"PCI\VEN_8086&DEV_56A0",  # an Arc card
+    ):
+        device = InstalledDriver(
+            "it", device_class="DISPLAY", hardware_ids=(hardware_id,)
+        )
+        offer = intel.find_driver(device, A_PC, service).candidate
+        print("\noffer:", offer)
+        # Intel's own code for "no matching device".
+        assert through_charon(offer, ()).result_code == 8
 
 
 def from_nvidia() -> None:
@@ -166,7 +177,7 @@ def from_nvidia() -> None:
 if __name__ == "__main__":
     if os.environ.get("GITHUB_ACTIONS") != "true":
         sys.exit("This installs real drivers. It only runs on GitHub's machines.")
-    faulthandler.dump_traceback_later(600, exit=True)
+    faulthandler.dump_traceback_later(900, exit=True)
     assert is_elevated()
     {"catalog": catalog, "intel": from_intel, "nvidia": from_nvidia}[sys.argv[1]]()
     print("\nAll of it worked.")

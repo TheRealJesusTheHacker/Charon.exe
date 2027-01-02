@@ -1,15 +1,17 @@
 """CHARON.EXE — the install seam for packages from a maker's own source.
 
-Two commands exist here and nowhere else:
+Three commands exist here and nowhere else:
 
 - ``pnputil /add-driver <inf> /install`` hands one driver to Windows.
   Windows still decides: a device keeps a driver that fits it better.
 - NVIDIA's own installer, silent, without a restart, display driver
   only. The switches are the ones NVIDIA documents for ``setup.exe``:
   https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/latest/windows.html
-  The GeForce package contains the same installer. Not confirmed by
-  NVIDIA in writing: that the downloaded file passes the switches on
-  to the ``setup.exe`` inside it.
+  The GeForce package contains the same installer and passes them on.
+- Intel's own installers, silent and without a restart. The graphics
+  switches and exit codes are in the readme inside that package.
+
+``tests/real`` runs all of them on a machine that is thrown away.
 
 Callers must have passed the toll gate; ``charon.apply`` is the only
 one. An installer that runs too long is never stopped halfway.
@@ -115,11 +117,14 @@ def install_nvidia(package: Path) -> InstallOutcome:
 #: Each Intel package is its own kind of installer. None of them
 #: restarts the PC with these switches.
 INTEL_SWITCHES = {
+    "graphics": ("--silent", "--noExtras"),
     "wifi": ("-q",),
     "bluetooth": ("/qn", "/norestart"),
 }
 _INTEL_SECONDS = 30 * 60
 _ERROR_RESTART_STARTED = 1641
+_GRAPHICS_RESTART_REQUIRED = 14
+_GRAPHICS_RESTART_FIRST = 13
 
 
 def install_intel(package: Path, kind: str) -> InstallOutcome:
@@ -127,7 +132,18 @@ def install_intel(package: Path, kind: str) -> InstallOutcome:
     code = _run([str(package), *INTEL_SWITCHES[kind]], _INTEL_SECONDS)
     if isinstance(code, InstallOutcome):
         return code
-    restart = code in (_ERROR_RESTART_REQUIRED, _ERROR_RESTART_STARTED)
+    if kind == "graphics":
+        if code == _GRAPHICS_RESTART_FIRST:
+            return InstallOutcome(
+                status=RESULT_FAILED,
+                result_code=code,
+                detail="Windows has to restart before this driver can be "
+                "installed. Nothing changed. Restart the PC, then cross "
+                "again.",
+            )
+        restart = code == _GRAPHICS_RESTART_REQUIRED
+    else:
+        restart = code in (_ERROR_RESTART_REQUIRED, _ERROR_RESTART_STARTED)
     if code != 0 and not restart:
         return _failed(code)
     return InstallOutcome(
