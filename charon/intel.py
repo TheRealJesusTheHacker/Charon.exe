@@ -263,14 +263,13 @@ def find_driver(
             )
         )
     best = max(fitting, key=lambda p: parse_version(p.version))
-    notes = ()
+    caution = ""
     if best.kind == KIND_GRAPHICS and re.search(
         r"&SUBSYS_[0-9A-F]{4}(?!8086)[0-9A-F]{4}", driver.matching_id
     ):
-        notes = (
-            "The installed driver was adapted by your PC's maker. Intel's is "
-            "newer and general, so a setting the maker added can go missing. "
-            "The restore point takes you back.",
+        caution = (
+            "Your PC's maker adapted the installed driver. Intel's is newer "
+            "but general, so something the maker added can go missing."
         )
     return IntelAnswer(
         candidate=UpdateCandidate(
@@ -285,6 +284,6 @@ def find_driver(
             download_url=best.address,
             size_bytes=best.size,
             release_notes_url=best.page,
+            caution=caution,
         ),
-        notes=notes,
     )

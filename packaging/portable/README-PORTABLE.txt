@@ -23,10 +23,10 @@ it as administrator; Windows then asks you to confirm.
 
 WHERE THE DRIVERS COME FROM
 ---------------------------
-Windows Update, the Microsoft Update Catalog and, for NVIDIA
-graphics cards, NVIDIA itself. Nothing else: Charon never uses
-third-party driver sites. AMD, Intel graphics and PC makers such
-as Dell or HP cannot be asked directly yet. Charon names the
+Windows Update, the Microsoft Update Catalog, NVIDIA for its
+graphics cards, and Intel for its graphics, Wi-Fi and Bluetooth.
+Nothing else: Charon never uses third-party driver sites. AMD and
+PC makers such as Dell or HP cannot be asked directly yet. Charon names the
 maker's own support page for those.
 
 WHAT'S DIFFERENT FROM RUNNING FROM SOURCE (honest list)
@@ -43,7 +43,7 @@ WHAT'S DIFFERENT FROM RUNNING FROM SOURCE (honest list)
   on the machine, so the record stays with the machine it
   describes even when Charon itself arrives on a USB stick.
 - Drivers from Windows Update wait in the Windows Update cache.
-  Drivers from NVIDIA and the Update Catalog wait in
+  Drivers from NVIDIA, Intel and the Update Catalog wait in
   %PROGRAMDATA%\Charon\packages and are removed after they were
   installed. A log for troubleshooting is in
   %PROGRAMDATA%\Charon\logs. It stays on the PC.

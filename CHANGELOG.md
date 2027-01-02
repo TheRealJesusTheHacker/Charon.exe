@@ -11,6 +11,11 @@ same, and so is the law: no verified restore point, no install.
 - **NVIDIA.** Charon finds your card's newest certified driver, security
   updates included. Desktop and notebook cards that share a name are told
   apart by their chip. If Charon cannot tell, it offers nothing.
+- **Intel.** The newest drivers for Intel graphics, Arc cards included, and
+  for Intel Wi-Fi and Bluetooth, from the list Intel's own updater reads. An
+  entry has to name your chip and your Windows release. If your PC's maker
+  adapted the graphics driver, Charon says so on the card and leaves the box
+  empty, so the choice is yours.
 - **Microsoft Update Catalog.** Charon looks up devices that run on their
   maker's driver, have no driver, or report a driver problem. It offers an
   entry only when the maker, Windows version, processor, hardware id,
@@ -48,19 +53,24 @@ same, and so is the law: no verified restore point, no install.
 
 **Under the hood**
 
-- All internet traffic goes through one module that knows only Microsoft
-  and NVIDIA addresses. Programs start by their full Windows path.
+- All internet traffic goes through one module that knows only Microsoft,
+  NVIDIA and Intel addresses. Programs start by their full Windows path.
 - A small log helps with troubleshooting. It stays on the PC and leaves out
   serial numbers and account names.
 - The release pipeline signs the published files after the build.
+- Charon's download, checks and install commands now also run for real, on
+  machines that are thrown away afterwards. A catalog driver, Intel Wi-Fi and
+  Intel Bluetooth install there. The graphics installers run silently and
+  refuse, because those machines have no graphics card.
 
 **Known limits**
 
-- AMD, Intel graphics and PC makers such as Dell are not asked directly.
+- AMD and PC makers such as Dell are not asked directly.
+- Intel's wired network drivers come without an installer and are not offered.
 - Firmware, and storage drivers that work, are left to Windows Update.
-- The silent install of NVIDIA's package follows the switches NVIDIA
-  documents for its setup program. If it does not install silently on a
-  PC, the device check notices and stops.
+- No graphics driver has been installed through this version on a real card
+  yet. If an install does not land, the device check notices and stops, and
+  the restore point is the way back.
 - Charon.exe itself is not code-signed yet, so Windows may warn at the
   first start.
 

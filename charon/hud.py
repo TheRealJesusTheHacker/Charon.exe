@@ -1211,7 +1211,7 @@ class DriverCard(QFrame):
     def __init__(self, view: dict, selectable: bool = True, parent=None):
         """``view`` is plain text, prepared by the window: key, name,
         maker, version, date, new_version, new_date, source, size,
-        security, notes_url, search."""
+        security, notes_url, search, and caution where there is one."""
         super().__init__(parent)
         self.setObjectName("card")
         self.key = view["key"]
@@ -1221,7 +1221,9 @@ class DriverCard(QFrame):
         self._wide: bool | None = None
 
         self.checkbox = Tick()
-        self.checkbox.setChecked(selectable)
+        caution = view.get("caution", "")
+        # What may cost the owner something is the owner's own choice.
+        self.checkbox.setChecked(selectable and not caution)
         self.checkbox.setVisible(selectable)
         self.checkbox.setAccessibleName(
             f"Update {view['name']} to version {view['new_version']}"
@@ -1268,6 +1270,8 @@ class DriverCard(QFrame):
         top.addStretch(1)
         title.addLayout(top)
         title.addWidget(self._maker)
+        self.caution = label(caution, "caution", wrap=True)
+        self.caution.setVisible(bool(caution))
 
         self._grid = QGridLayout(self)
         self._grid.setHorizontalSpacing(theme.SPACE_4)
@@ -1275,6 +1279,7 @@ class DriverCard(QFrame):
         self.setAccessibleName(
             f"{view['name']}, installed {view['version']}, "
             f"new {view['new_version']} from {view['source']}"
+            + (f". {caution}" if caution else "")
         )
         self._on_toggled()
 
@@ -1301,6 +1306,7 @@ class DriverCard(QFrame):
             grid.addWidget(self.notes, 0, 5, Qt.AlignVCenter)
             for column, share in ((1, 42), (2, 17), (3, 17), (4, 18)):
                 grid.setColumnStretch(column, share)
+            grid.addWidget(self.caution, 1, 1, 1, 5)
         else:
             grid.addWidget(self.checkbox, 0, 0, Qt.AlignTop)
             grid.addWidget(self._title, 0, 1, 1, 4)
@@ -1310,6 +1316,7 @@ class DriverCard(QFrame):
                 grid.addWidget(part, 1, column)
                 grid.setColumnStretch(column, 1)
             grid.addWidget(self.notes, 1, 4, Qt.AlignRight | Qt.AlignVCenter)
+            grid.addWidget(self.caution, 2, 1, 1, 4)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         super().resizeEvent(event)

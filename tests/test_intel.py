@@ -118,8 +118,8 @@ def test_old_numbering_is_never_compared():
 
 def test_a_driver_adapted_by_the_pc_maker_is_said():
     theirs = replace(CARD, matching_id="PCI\\VEN_8086&DEV_56A0&SUBSYS_08581028")
-    assert "adapted" in ask(theirs, graphics(1, "32.0.101.9261")).notes[0]
-    assert ask(CARD, graphics(1, "32.0.101.9261")).notes == ()
+    assert "adapted" in ask(theirs, graphics(1, "32.0.101.9261")).candidate.caution
+    assert ask(CARD, graphics(1, "32.0.101.9261")).candidate.caution == ""
 
 
 @pytest.mark.parametrize("data", [b"", b"<html>", packed([]), packed({}), packed([1], "other.json")])

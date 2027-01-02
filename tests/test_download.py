@@ -1029,3 +1029,22 @@ def test_ledger_seed_write_retries_instead_of_falling_unlocked(
     assert not any(
         "unlocked" in record.getMessage() for record in caplog.records
     ), "a refused seed write dropped the writer into the unlocked fallback"
+
+
+def test_an_offer_with_a_caution_has_to_be_named():
+    from charon.model import DeviceReport, InstalledDriver, ScanReport
+
+    def offered(name, caution=""):
+        return DeviceReport(
+            driver=InstalledDriver(name, device_id=name),
+            status="update_available",
+            update=UpdateCandidate(title=name, version="2.0", caution=caution),
+        )
+
+    report = ScanReport(
+        generated_at=None, devices=[offered("a"), offered("b", "Careful.")]
+    )
+    plan = build_download_plan(report)
+    assert [e.device_id for e in plan.entries] == ["a"]
+    assert [e.device_id for e in plan.left_out] == ["b"]
+    assert [e.device_id for e in build_download_plan(report, ["b"]).entries] == ["b"]

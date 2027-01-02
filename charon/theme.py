@@ -141,6 +141,7 @@ QLabel#lead {{ font-size: {SIZE_LEAD}px; }}
 QLabel#leadStrong {{ font-size: {SIZE_LEAD}px; font-weight: 600; }}
 QLabel#sectionTitle {{ font-size: {SIZE_LEAD}px; font-weight: 600; }}
 QLabel#driverName {{ font-size: 15px; font-weight: 600; }}
+QLabel#caution {{ color: {ACCENT}; font-size: {SIZE_BODY}px; }}
 QLabel#screenHint {{ color: {TEXT_FAINT}; font-size: {SIZE_BODY}px; }}
 QLabel#note {{ color: {TEXT_FAINT}; font-size: {SIZE_NOTE}px; }}
 QLabel#small {{ color: {TEXT_FAINT}; font-size: {SIZE_SMALL}px; }}

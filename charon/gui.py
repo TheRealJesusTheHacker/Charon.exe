@@ -360,6 +360,7 @@ def driver_view(device, key: str, labels: dict = SOURCE_LABELS) -> dict:
             "size": _size(getattr(update, "size_bytes", None)) or "Size not given",
             "security": bool(getattr(update, "is_security", False)),
             "notes_url": link.toString(QUrl.FullyEncoded) if link else "",
+            "caution": getattr(update, "caution", ""),
         }
     view["search"] = " ".join(
         (name, driver.provider, driver.version, driver.device_class,

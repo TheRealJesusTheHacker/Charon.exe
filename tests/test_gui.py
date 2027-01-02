@@ -1416,3 +1416,19 @@ def test_headline_when_a_source_answered_only_in_part():
     ]
     said = "Microsoft Update Catalog answered only in part"
     assert gui.scan_headline(report) == f"3 updates found, but {said}"
+
+
+def test_an_offer_with_a_caution_says_so_and_is_not_picked(
+    qapp, window, monkeypatch
+):
+    from dataclasses import replace
+
+    devices = fakes.three_updates()
+    careful = replace(devices[0].update, caution="Something can go missing.")
+    devices[0] = replace(devices[0], update=careful)
+    scan(qapp, window, monkeypatch, fakes.report(devices))
+    careful, *others = window._cards()
+    assert not careful.is_checked() and all(c.is_checked() for c in others)
+    assert careful.caution.text() == "Something can go missing."
+    assert not careful.caution.isHidden() and others[0].caution.isHidden()
+    assert window.btn_download.text() == "Download 2 drivers"

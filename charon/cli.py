@@ -256,7 +256,7 @@ def run_scan(
         if not status.answered:
             warnings.append(f"{status.label}: {status.message}")
 
-    tell("Waiting for Windows Update", 80)
+    tell("Waiting for Windows Update. On a busy PC this takes minutes", 80)
     windows_update.wait(_WINDOWS_UPDATE_SECONDS)
     raw_updates = windows_update.updates
     label = SOURCE_LABELS[SOURCE_WINDOWS_UPDATE]
@@ -264,7 +264,8 @@ def run_scan(
         log.warning("Windows Update: no answer: %s", windows_update.detail)
         warnings.append(
             "Windows Update didn't answer. Charon never guesses, so a "
-            "driver nobody answered for is shown as not checked."
+            "driver nobody answered for is shown as not checked. Scan again "
+            "when the PC is less busy."
         )
         message = "Windows Update didn't answer"
     else:
@@ -348,7 +349,8 @@ def render_report(report: ScanReport) -> str:
         lines.append("")
         lines.append("What this means:")
         for d in attention:
-            lines.append(f"- {d.explanation}")
+            caution = d.update.caution if d.update else ""
+            lines.append(f"- {d.explanation} {caution}".rstrip())
 
     if report.unmatched_updates:
         lines.append("")
@@ -595,13 +597,18 @@ def _download_command(args) -> int:
     plan = build_download_plan(report, args.only)
     for token in plan.not_found:
         print(f"Note: no outdated driver matched '{token}' — skipped.")
+    for entry in plan.left_out:
+        print(
+            f"Note: {entry.device_name} was left out. {entry.update.caution} "
+            f"To take it anyway, name it with --only."
+        )
     if plan.empty:
         if args.only:
             print(
                 "Nothing to download: none of the selected drivers "
                 "has an update waiting."
             )
-        else:
+        elif not plan.left_out:
             print(
                 "Nothing to download: nobody Charon asked offers a newer "
                 "driver for this PC right now."

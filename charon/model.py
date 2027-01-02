@@ -103,6 +103,9 @@ class UpdateCandidate:
     # maker counts differently from Windows ("582.66" for
     # 32.0.15.8266); empty when both count the same.
     installed_as: str = ""
+    # What the owner could lose by taking this update. An offer with a
+    # caution is never picked by default.
+    caution: str = ""
 
 
 @dataclass(frozen=True)
@@ -383,6 +386,7 @@ def _update_to_dict(u: UpdateCandidate) -> dict:
         "release_notes_url": u.release_notes_url,
         "is_security": u.is_security,
         "installed_as": u.installed_as,
+        "caution": u.caution,
     }
 
 
@@ -465,6 +469,7 @@ def _update_from_dict(data: dict) -> UpdateCandidate:
         release_notes_url=str(data.get("release_notes_url") or ""),
         is_security=data.get("is_security") is True,
         installed_as=str(data.get("installed_as") or ""),
+        caution=str(data.get("caution") or ""),
     )
 
 

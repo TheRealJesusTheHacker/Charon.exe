@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from charon import maker_packages, package_checks, package_install, toll
+from charon import intel, maker_packages, package_checks, package_install, toll
 from charon.apply import StagedEntry, apply_staged, load_staged_set
 from charon.download import DownloadPlanEntry, append_run_to_ledger, load_ledger
 from charon.maker_packages import PackageSeam
@@ -24,10 +24,11 @@ from charon.package_checks import (
     Signature,
     find_matching_inf,
     parse_inf,
+    require_intel,
     require_microsoft_hardware,
     require_nvidia,
 )
-from charon.package_install import install_inf, install_nvidia
+from charon.package_install import install_inf, install_intel, install_nvidia
 from charon.winsys import ToolResult, ToolTimeout, WindowsFacts
 from charon.wua_install import InstallOutcome
 from test_apply import FakeGateBackend, record_and_point
@@ -126,6 +127,8 @@ def test_a_wrong_signature_is_refused(monkeypatch, tmp_path, found):
     monkeypatch.setattr(package_checks, "read_signature", lambda path: found)
     with pytest.raises(PackageRefused):
         require_nvidia(tmp_path / "x")
+    with pytest.raises(PackageRefused):
+        require_intel(tmp_path / "x")
     with pytest.raises(PackageRefused):  # right name, wrong root
         require_microsoft_hardware(tmp_path / "x")
 
@@ -400,3 +403,98 @@ def test_a_sick_device_stops_the_line(seam, staged, installer, paid_point):
         verify=lambda e, c: (False, "code 10."),
     )
     assert results[0].status == "failed" and "way back" in results[0].detail
+
+
+# ----------------------------------------------------------------------
+# Intel
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind,switches", [
+    ("graphics", ["--silent", "--noExtras"]),
+    ("wifi", ["-q"]),
+    ("bluetooth", ["/qn", "/norestart"]),
+])
+def test_each_intel_package_gets_its_own_switches(installer, kind, switches):
+    calls = installer(0)
+    assert install_intel(Path("i.exe"), kind).status == "succeeded"
+    assert calls == [["i.exe", *switches]]
+
+
+@pytest.mark.parametrize("kind,code,status,restart", [
+    ("graphics", 14, "succeeded", True),
+    ("graphics", 1014, "succeeded", True),
+    ("graphics", 1008, "failed", False),
+    ("graphics", 13, "failed", False),
+    ("graphics", 1, "failed", False),
+    ("bluetooth", 3010, "succeeded", True),
+    ("wifi", 1603, "failed", False),
+])
+def test_what_intels_installers_answer(installer, kind, code, status, restart):
+    installer(code)
+    outcome = install_intel(Path("i.exe"), kind)
+    assert (outcome.status, outcome.reboot_required) == (status, restart)
+
+
+@pytest.fixture()
+def intel_plan(monkeypatch):
+    """An offer Intel still lists, for a package holding CONTENT."""
+    package = intel.IntelPackage(
+        number="9", name="Intel Wi-Fi", kind="wifi", version="24.90.0.3", day=None,
+        address="https://downloadmirror.intel.com/9/w.exe",
+        sha1=hashlib.sha1(CONTENT).hexdigest(), size=None, page="",
+        systems=frozenset(), chips=(),
+    )
+    monkeypatch.setattr(intel.IntelService, "packages", lambda self: [package])
+    monkeypatch.setattr(
+        package_checks, "read_signature",
+        lambda path: Signature(True, "Intel Corporation", "Intel Corporation"),
+    )
+
+    def make(**changes):
+        fields = dict(title="Intel Wi-Fi", version="24.90.0.3", source="intel",
+                      update_id="wifi-9", download_url=package.address)
+        return DownloadPlanEntry(
+            update=UpdateCandidate(**{**fields, **changes}),
+            device_name="Wi-Fi", device_id="net0",
+        )
+
+    return make
+
+
+def test_an_intel_package_crosses_behind_the_toll(
+    seam, intel_plan, installer, paid_point, tmp_path
+):
+    calls = installer(0)
+    (got,), _ = stage(seam, intel_plan())
+    assert got.sha256 == hashlib.sha256(CONTENT).hexdigest()
+    ledger = tmp_path / "ledger.json"
+    append_run_to_ledger(ledger, [got], source="scan")
+    results, _ = apply_staged(
+        ledger, toll_backend=paid_point(ledger), packages=seam, verify=healthy
+    )
+    assert [r.status for r in results] == ["succeeded"]
+    assert calls[0][1:] == ["-q"]
+
+
+@pytest.mark.parametrize("changes", [
+    {"version": "24.91.0.1"},
+    {"update_id": "graphics-9"},
+    {"download_url": "https://downloadmirror.intel.com/other.exe"},
+])
+def test_an_intel_offer_that_changed_is_gone(seam, intel_plan, changes):
+    (got,), _ = stage(seam, intel_plan(**changes))
+    assert got.status == "no_longer_available" and not seam._fetcher.downloads
+
+
+@pytest.mark.parametrize("bad", ["lan-9", "wifi-9/../x", "wifi-", "9"])
+def test_a_forged_intel_id_never_becomes_a_path(seam, intel_plan, bad):
+    (got,), _ = stage(seam, intel_plan(update_id=bad))
+    assert got.status == "failed" and not seam._fetcher.downloads
+
+
+def test_an_intel_file_with_other_content_is_refused(seam, intel_plan, tmp_path):
+    seam._fetcher.content = b"something else"
+    (got,), _ = stage(seam, intel_plan())
+    assert got.status == "failed" and "checksum" in got.detail
+    assert not list((tmp_path / "packages").iterdir())

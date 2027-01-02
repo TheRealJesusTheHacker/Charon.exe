@@ -316,7 +316,8 @@ drivers that exist, and hardly any current graphics driver. The owner
 widened the rule from "Windows Update only" to **official sources only**.
 
 - `charon/sources.py` decides who is asked. `charon/nvidia.py` asks
-  NVIDIA about its cards. `charon/ms_catalog.py` asks the Microsoft
+  NVIDIA about its cards, `charon/intel.py` asks Intel about its graphics,
+  Wi-Fi and Bluetooth. `charon/ms_catalog.py` asks the Microsoft
   Update Catalog about devices that run on their maker's driver, have
   none, or report a driver problem.
 - An offer has to be proven before it is shown: same maker, this Windows,
@@ -324,7 +325,7 @@ widened the rule from "Windows Update only" to **official sources only**.
   fits at least as exactly as the installed driver's. When the facts do
   not settle it, Charon offers nothing.
 - `charon/fetch.py` is the only door to the internet: HTTPS, a fixed list
-  of Microsoft and NVIDIA hosts, redirects checked, sizes limited.
+  of Microsoft, NVIDIA and Intel hosts, redirects checked, sizes limited.
 - `charon/package_checks.py` proves a package by checksum, signature,
   signer and INF. `charon/maker_packages.py` does this after the download
   and again, in a folder only administrators can change, right before the
@@ -346,8 +347,7 @@ widened the rule from "Windows Update only" to **official sources only**.
   CLOSED (2026-10-21).** Drivers do not expire monthly and
   Windows Update already reminds; a reminder surface is scope
   in search of a need.
-- More makers that can be asked directly (AMD, Intel graphics, PC
-  makers), only where the maker runs an official service and every
+- More makers that can be asked directly (AMD, PC makers), only where the maker runs an official service and every
   package can be proven by signature.
 
 ## Standing rules

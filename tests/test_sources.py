@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from datetime import date
 
-from charon import ms_catalog, nvidia, sources
+import pytest
+
+from charon import intel, ms_catalog, nvidia, sources
 from charon.fetch import FetchError
 from charon.model import InstalledDriver, UpdateCandidate
 from charon.sources import ask_makers, support_note
@@ -129,3 +131,37 @@ def test_devices_with_a_problem_are_asked_about_first(monkeypatch):
         device(3, problem_code=28),
     ])
     assert asked == ["Device 3", "Device 2", "Device 1"]
+
+
+INTEL_WIFI = device(
+    device_name="Intel Wi-Fi", provider="Intel", version="22.40.0.7",
+    hardware_ids=("PCI\\VEN_8086&DEV_2725&SUBSYS_00248086",),
+)
+
+
+@pytest.mark.parametrize("offered,asks_catalog", [
+    ("24.90.0.3", False),
+    ("22.40.0.7", False),
+    ("21.0.0.1", True),  # older than what runs, so somebody else may know
+    (None, True),
+])
+def test_the_catalog_is_asked_when_intel_does_not_settle_it(
+    monkeypatch, offered, asks_catalog
+):
+    asked = []
+    monkeypatch.setattr(intel, "find_driver", lambda *a: intel.IntelAnswer(
+        UpdateCandidate("Intel", version=offered, source="intel") if offered else None
+    ))
+    monkeypatch.setattr(ms_catalog, "find_driver", lambda d, *a, **k: asked.append(d))
+    lookup = ask([INTEL_WIFI])
+    assert bool(asked) == asks_catalog and by_id(lookup)["intel"].answered
+
+
+def test_a_silent_intel_does_not_stop_the_others(monkeypatch):
+    def down(*a):
+        raise FetchError("down")
+
+    monkeypatch.setattr(intel, "find_driver", down)
+    monkeypatch.setattr(ms_catalog, "find_driver", lambda *a, **k: None)
+    status = by_id(ask([INTEL_WIFI]))
+    assert not status["intel"].answered and status["ms_catalog"].answered

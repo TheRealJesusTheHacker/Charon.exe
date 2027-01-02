@@ -125,6 +125,10 @@ _INTEL_SECONDS = 30 * 60
 _ERROR_RESTART_STARTED = 1641
 _GRAPHICS_RESTART_REQUIRED = 14
 _GRAPHICS_RESTART_FIRST = 13
+_GRAPHICS_NO_DEVICE = 8
+# The package answers with its installer's own code plus this (seen for
+# 8). The device check after the install has the last word either way.
+_GRAPHICS_OFFSET = 1000
 
 
 def install_intel(package: Path, kind: str) -> InstallOutcome:
@@ -133,6 +137,15 @@ def install_intel(package: Path, kind: str) -> InstallOutcome:
     if isinstance(code, InstallOutcome):
         return code
     if kind == "graphics":
+        if _GRAPHICS_OFFSET <= code < _GRAPHICS_OFFSET + 100:
+            code -= _GRAPHICS_OFFSET
+        if code == _GRAPHICS_NO_DEVICE:
+            return InstallOutcome(
+                status=RESULT_FAILED,
+                result_code=code,
+                detail="Intel's installer found no device for this driver. "
+                "Nothing changed.",
+            )
         if code == _GRAPHICS_RESTART_FIRST:
             return InstallOutcome(
                 status=RESULT_FAILED,

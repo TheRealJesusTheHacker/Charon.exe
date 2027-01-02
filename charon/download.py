@@ -131,6 +131,8 @@ class DownloadPlan:
     entries: list[DownloadPlanEntry] = field(default_factory=list)
     # Selection tokens the user named that matched nothing.
     not_found: list[str] = field(default_factory=list)
+    # Offers with a caution that nobody asked for by name.
+    left_out: list[DownloadPlanEntry] = field(default_factory=list)
 
     @property
     def empty(self) -> bool:
@@ -169,7 +171,11 @@ def build_download_plan(
             )
         )
     if selection is None:
-        return DownloadPlan(entries=available)
+        # What may cost the owner something has to be named.
+        return DownloadPlan(
+            entries=[e for e in available if not e.update.caution],
+            left_out=[e for e in available if e.update.caution],
+        )
 
     chosen: list[DownloadPlanEntry] = []
     not_found: list[str] = []

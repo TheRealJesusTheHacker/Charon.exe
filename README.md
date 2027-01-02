@@ -48,10 +48,11 @@ leaves the rest alone, and tells you which restore point takes you back.
 |---|---|
 | **Windows Update** | The whole PC |
 | **NVIDIA** | NVIDIA graphics cards: the newest certified driver, security updates included |
+| **Intel** | Intel graphics, Arc cards included, and Intel Wi-Fi and Bluetooth |
 | **Microsoft Update Catalog** | Devices that run on their maker's driver, have none, or report a driver problem |
 
-Third-party driver sites are never used. AMD, Intel graphics and PC makers
-such as Dell or HP cannot be asked directly yet. For those, Charon gives you
+Third-party driver sites are never used. AMD and PC makers such as Dell or
+HP cannot be asked directly yet. For those, Charon gives you
 the maker's own support page.
 
 **Charon would rather offer nothing than guess.** A catalog driver is only
@@ -66,13 +67,13 @@ not answer is named.
 
 ### How a download is proven
 
-Packages from NVIDIA and the catalog are checked after the download, and
+Packages from NVIDIA, Intel and the catalog are checked after the download, and
 again from scratch right before the install:
 
-- **Content:** it matches the checksum the catalog publishes, and has not
-  changed since the download.
-- **Signature:** Windows confirms it, and the signer is NVIDIA, or
-  Microsoft's hardware program for catalog drivers.
+- **Content:** it matches the checksum Intel or the catalog publishes, and
+  has not changed since the download.
+- **Signature:** Windows confirms it, and the signer is NVIDIA,
+  Intel, or Microsoft's hardware program for catalog drivers.
 - **Fit:** the catalog driver's own INF file names your device, and carries
   the promised version.
 
@@ -96,7 +97,7 @@ The same crossing, without the window:
 ```
 Charon.exe scan                    # list drivers and what is newer
 Charon.exe scan --json scan.json   # and save the full report
-Charon.exe download                # fetch everything offered, install nothing
+Charon.exe download                # fetch what is offered, install nothing
 Charon.exe download --only NAME    # one device, by id or name; repeatable
 Charon.exe toll                    # make and confirm a restore point
 Charon.exe apply                   # install what was downloaded
@@ -112,7 +113,8 @@ the reason in plain words.
 
 Charon has no account, no ads and no telemetry. To look up drivers it sends
 hardware ids to the Microsoft Update Catalog and a product number to NVIDIA,
-like a visit to their websites. Windows Update does its own search. Records
+like a visit to their websites. From Intel it reads one public list, and
+compares it on your PC. Windows Update does its own search. Records
 and the log stay on your PC in `%PROGRAMDATA%\Charon`.
 [Full privacy page](https://sentinelsafeguard.net/privacy/charon)
 
@@ -126,13 +128,13 @@ Every ability lives in exactly one module, and
 | `platform_inventory.py` | reads the installed drivers |
 | `wua.py`, `wua_download.py`, `wua_install.py` | searches, downloads and installs through Windows Update |
 | `fetch.py` | opens an internet connection: HTTPS, a fixed list of hosts |
-| `package_install.py` | installs a package from NVIDIA or the catalog |
+| `package_install.py` | installs a package from NVIDIA, Intel or the catalog |
 | `toll.py` | makes and confirms restore points |
 | `elevation.py` | asks for administrator rights |
 | `winsys.py` | starts a program |
 
-The rest is logic without system access: `nvidia.py`, `ms_catalog.py` and
-`sources.py` look things up, `matching.py` decides what is newer,
+The rest is logic without system access: `nvidia.py`, `intel.py`,
+`ms_catalog.py` and `sources.py` look things up, `matching.py` decides what is newer,
 `package_checks.py` and `maker_packages.py` prove packages, `download.py` and
 `apply.py` run the steps, and `gui.py`, `hud.py` and `theme.py` draw the window.
 
@@ -145,7 +147,8 @@ python -m pytest
 ```
 
 The tests use recorded data and stand-ins. They never install a driver, make
-a restore point or reach the internet. Changes are in
+a restore point or reach the internet. `tests/real` does install drivers, and
+runs only on GitHub's throwaway machines. Changes are in
 [CHANGELOG.md](CHANGELOG.md), the build history in
 [docs/ROADMAP.md](docs/ROADMAP.md).
 
